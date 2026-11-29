@@ -220,13 +220,13 @@ function addCalibrateOverlays(v) {
  *   - Thead tabel: ~6mm
  *   - Footer halaman: ~4mm (absolute, termasuk dalam padding-bottom has-footer)
  *   - Bersambung row: ~4mm
- *   → Overhead p1 (multi) ≈ 32+5+6+4 = 47mm → sisa ≈ 78mm → ~13 baris
- *   → Overhead p1 (single, ada total+ttd ~27mm) ≈ 32+5+6+27 = 70mm → sisa ≈ 55mm → ~9 baris
+ *   → Overhead p1 (multi) ≈ 32+5+6+4 = 47mm → sisa ≈ 72mm (has-footer 119mm) → ~12-13 baris
+ *   → Overhead p1 (single, ada ringkasan ~22mm) ≈ 32+5+6+22 = 65mm → sisa ≈ 60mm → ~10 baris
  *
- * Halaman lanjutan (compact header ~8mm):
- *   - Compact header: ~8mm; Thead: ~6mm; Footer: ~4mm; Bersambung: ~4mm
- *   → Overhead mid = 8+6+4+4 = 22mm → sisa = 103mm → ~18 baris; set C_MID=16 (konservatif)
- *   → Overhead last = 8+6+27 = 41mm → sisa = 84mm → ~14 baris; set C_LAST=12 (konservatif)
+ * Halaman lanjutan (compact header ~8mm, has-footer 119mm):
+ *   - Compact header: ~8mm; Thead: ~6mm; Bersambung: ~4mm
+ *   → Overhead mid = 8+6+4 = 18mm → sisa = 101mm → ~17 baris; set C_MID=16 (konservatif)
+ *   → Overhead last = 8+6+22 = 36mm → sisa = 83mm → ~14 baris; set C_LAST=13 (konservatif)
  *
  * - C_SINGLE: max items jika muat 1 halaman (header penuh + total + ttd)
  * - C_P1: max items halaman 1 multi-page (header penuh + bersambung)
@@ -234,10 +234,10 @@ function addCalibrateOverlays(v) {
  * - C_LAST: max items halaman terakhir (compact header + total + ttd)
  */
 function paginateItems(items, config = {}) {
-    const C_SINGLE = config.C_SINGLE || 9;
+    const C_SINGLE = config.C_SINGLE || 10;
     const C_P1 = config.C_P1 || 13;
     const C_MID = config.C_MID || 16;
-    const C_LAST = config.C_LAST || 12;
+    const C_LAST = config.C_LAST || 13;
 
     const totalItems = items.length;
     if (totalItems === 0) return [[]];
@@ -320,10 +320,10 @@ function renderInvoice(data, ppnEnabled, isProforma = false) {
     }
 
     const pages = paginateItems(items, {
-        C_SINGLE: 9,
+        C_SINGLE: 10,
         C_P1: 13,
         C_MID: 16,
-        C_LAST: 12
+        C_LAST: 13
     });
 
     const totalPages = pages.length;
@@ -507,30 +507,30 @@ function renderInvoice(data, ppnEnabled, isProforma = false) {
                 </tr>`;
 
             // Tanda tangan: Proforma = Hormat kami + Customer, Invoice = Regards + Driver + Customer
-            // Ruang tanda tangan dikurangi ~30% (margin-bottom: 2.5rem → 1.75rem, ≈ 1.2in → 0.84in)
+            // Jarak label → garis tanda tangan: 10mm (cukup untuk TTD basah, tetap padat)
             const signaturesHtml = isProforma ? `
                 <div class="invoice-signatures" style="display: flex; gap: 2rem; font-size: 8.5pt;">
                     <div style="text-align: center;">
-                        <div style="margin-bottom: 14mm;">Hormat kami,</div>
+                        <div style="margin-bottom: 10mm;">Hormat kami,</div>
                         <div>(__________________)</div>
                     </div>
                     <div style="text-align: center;">
-                        <div style="margin-bottom: 14mm;">Customer,</div>
+                        <div style="margin-bottom: 10mm;">Customer,</div>
                         <div>(__________________)</div>
                     </div>
                 </div>
             ` : `
                 <div class="invoice-signatures" style="display: flex; gap: 1.5rem; font-size: 8.5pt;">
                     <div style="text-align: center;">
-                        <div style="margin-bottom: 14mm;">Regards,</div>
+                        <div style="margin-bottom: 10mm;">Regards,</div>
                         <div>(__________________)</div>
                     </div>
                     <div style="text-align: center;">
-                        <div style="margin-bottom: 14mm;">Driver,</div>
+                        <div style="margin-bottom: 10mm;">Driver,</div>
                         <div>(__________________)</div>
                     </div>
                     <div style="text-align: center;">
-                        <div style="margin-bottom: 14mm;">Customer,</div>
+                        <div style="margin-bottom: 10mm;">Customer,</div>
                         <div>(__________________)</div>
                     </div>
                 </div>
@@ -543,12 +543,12 @@ function renderInvoice(data, ppnEnabled, isProforma = false) {
             ` : '';
 
             bottomHtml = `
-            <div class="invoice-bottom" style="display: flex; justify-content: space-between; align-items: flex-start; color: #000; margin-top: 5mm;">
+            <div class="invoice-bottom" style="display: flex; justify-content: space-between; align-items: flex-start; color: #000; margin-top: 3mm;">
                 <!-- Signatures -->
                 ${signaturesHtml}
 
-                <!-- Totals (kanan) -->
-                <div class="invoice-totals" style="min-width: 190pt; max-width: 210pt; flex-shrink: 0; font-size: 8.5pt; align-self: flex-end;">
+                <!-- Totals (kanan, sejajar vertikal dengan label TTD) -->
+                <div class="invoice-totals" style="min-width: 190pt; max-width: 210pt; flex-shrink: 0; font-size: 8.5pt; align-self: flex-start; margin-top: 0;">
                     <table style="width: 100%; border-collapse: collapse; border: none;">
                         ${subTotalRowHtml}
                         ${diskonRowHtml}

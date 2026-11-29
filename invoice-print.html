@@ -278,6 +278,7 @@
                 table-layout: fixed !important;
                 width: 100% !important;
                 max-width: 100% !important;
+                margin-bottom: 0 !important;
             }
             .invoice-items-table thead {
                 display: table-header-group !important;
@@ -286,11 +287,15 @@
                 break-inside: avoid !important;
                 page-break-inside: avoid !important;
             }
-            /* Blok tanda tangan + total: langsung setelah tabel, margin tetap */
+            /* Blok tanda tangan + total: menempel dekat setelah tabel, margin tetap 3mm */
             .invoice-bottom {
+                display: flex !important;
+                justify-content: space-between !important;
+                align-items: flex-start !important;
                 break-inside: avoid !important;
                 page-break-inside: avoid !important;
-                margin-top: 5mm !important;
+                margin-top: 3mm !important;
+                padding-top: 0 !important;
                 width: 100% !important;
                 max-width: 100% !important;
             }
@@ -299,8 +304,10 @@
                 break-inside: avoid !important;
                 page-break-inside: avoid !important;
             }
-            /* Invoice totals: batasi lebar agar tidak overflow */
+            /* Invoice totals: sejajar vertikal dengan baris label TTD (atas), batasi lebar */
             .invoice-totals {
+                align-self: flex-start !important;
+                margin-top: 0 !important;
                 min-width: 0 !important;
                 max-width: 65mm !important;
             }

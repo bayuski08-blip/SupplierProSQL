@@ -26,7 +26,7 @@
              * Kertas 241.3 × 139.7 mm. Lubang tractor ±12.7mm kiri+kanan,
              * area cetak efektif Epson LQ-590 (80-col) ~203.2mm.
              * ppl + ppr = total horizontal margin; ppt + ppb = total vertikal margin.
-             * Lebar konten efektif = 241.3 - ppl - ppr = 241.3 - 14 - 30 = 197.3mm
+             * Lebar konten efektif = 241.3 - ppl - ppr = 241.3 - 14 - 36 = 191.3mm
              * Tinggi konten efektif = 138 - ppt - ppb = 138 - 8 - 5 = 125mm
              *
              * pox / poy: offset fine-tune per printer/klien (mm), bisa + atau -.
@@ -36,7 +36,7 @@
             --ppt: 8mm;      /* padding-top    */
             --ppb: 5mm;      /* padding-bottom */
             --ppl: 14mm;     /* padding-left   */
-            --ppr: 30mm;     /* padding-right  */
+            --ppr: 36mm;     /* padding-right  */
             --pox: 0mm;      /* offset-x (kanan positif) */
             --poy: 0mm;      /* offset-y (bawah positif) */
         }
@@ -307,7 +307,7 @@
             .invoice-items-table th:nth-child(6),
             .invoice-items-table td:nth-child(6) {
                 text-align: right !important;
-                padding-right: 2mm !important;
+                padding-right: 2.5mm !important;
                 white-space: nowrap !important;
                 font-variant-numeric: tabular-nums !important;
             }
@@ -372,7 +372,7 @@
             }
             .invoice-header-right {
                 flex: 0 0 42% !important;
-                max-width: 80mm !important;
+                max-width: 75mm !important;
                 min-width: 0 !important;
                 overflow: hidden !important;
                 overflow-wrap: anywhere !important;

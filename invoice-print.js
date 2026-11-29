@@ -101,7 +101,7 @@ const PRINT_DEFAULTS = {
     ppt: 8,   // padding-top mm
     ppb: 5,   // padding-bottom mm
     ppl: 14,  // padding-left mm
-    ppr: 26,  // padding-right mm (lebar konten efektif = 241.3 - 14 - 26 = 201.3mm)
+    ppr: 30,  // padding-right mm (lebar konten efektif = 241.3 - 14 - 30 = 197.3mm)
     pox: 0,   // offset-x mm
     poy: 0,   // offset-y mm
 };
@@ -236,10 +236,10 @@ function addCalibrateOverlays(v) {
  * - C_LAST: max items halaman terakhir (compact header + total + ttd)
  */
 function paginateItems(items, config = {}) {
-    const C_SINGLE = config.C_SINGLE || 10;
-    const C_P1 = config.C_P1 || 13;
-    const C_MID = config.C_MID || 16;
-    const C_LAST = config.C_LAST || 13;
+    const C_SINGLE = config.C_SINGLE || 9;
+    const C_P1 = config.C_P1 || 12;
+    const C_MID = config.C_MID || 15;
+    const C_LAST = config.C_LAST || 12;
 
     const totalItems = items.length;
     if (totalItems === 0) return [[]];
@@ -322,10 +322,10 @@ function renderInvoice(data, ppnEnabled, isProforma = false) {
     }
 
     const pages = paginateItems(items, {
-        C_SINGLE: 10,
-        C_P1: 13,
-        C_MID: 16,
-        C_LAST: 13
+        C_SINGLE: 9,
+        C_P1: 12,
+        C_MID: 15,
+        C_LAST: 12
     });
 
     const totalPages = pages.length;
@@ -396,18 +396,22 @@ function renderInvoice(data, ppnEnabled, isProforma = false) {
                 </tr>` : '';
 
             const rightBlockHtml = `
-            <div class="invoice-header-info invoice-header-right" style="flex: 0 0 43%; max-width: 85mm; min-width: 0; padding-top: 2pt;">
+            <div class="invoice-header-info invoice-header-right" style="flex: 0 0 42%; max-width: 80mm; min-width: 0; padding-top: 2pt;">
                 <table style="border: none; width: 100%; border-collapse: collapse; table-layout: fixed;">
+                    <colgroup>
+                        <col style="width: 28mm;">
+                        <col>
+                    </colgroup>
                     <tr>
-                        <td style="font-weight: bold; padding: 0.5pt 4pt 0.5pt 0; white-space: nowrap; vertical-align: top; font-size: 8.5pt; width: 76pt;">Nama Customer</td>
+                        <td style="font-weight: bold; padding: 0.5pt 3pt 0.5pt 0; vertical-align: top; font-size: 8.5pt;">Nama Customer</td>
                         <td style="padding: 0.5pt 0; font-size: 8.5pt; vertical-align: top; overflow-wrap: anywhere; word-break: break-word;">: ${customerName}</td>
                     </tr>
                     <tr>
-                        <td style="font-weight: bold; padding: 0.5pt 4pt 0.5pt 0; white-space: nowrap; vertical-align: top; font-size: 8.5pt;">Alamat Customer</td>
+                        <td style="font-weight: bold; padding: 0.5pt 3pt 0.5pt 0; vertical-align: top; font-size: 8.5pt;">Alamat Customer</td>
                         <td style="padding: 0.5pt 0; font-size: 8.5pt; vertical-align: top; overflow-wrap: anywhere; word-break: break-word;">: ${customer.address || '-'}</td>
                     </tr>
                     <tr>
-                        <td style="font-weight: bold; padding: 0.5pt 4pt 0.5pt 0; white-space: nowrap; vertical-align: top; font-size: 8.5pt;">WhatsApp / Telepon</td>
+                        <td style="font-weight: bold; padding: 0.5pt 3pt 0.5pt 0; vertical-align: top; font-size: 8.5pt;">WhatsApp / Tlp</td>
                         <td style="padding: 0.5pt 0; font-size: 8.5pt; vertical-align: top; overflow-wrap: anywhere; word-break: break-word;">: ${customerPhone}</td>
                     </tr>
                     ${berlakuRowHtml}
@@ -577,27 +581,37 @@ function renderInvoice(data, ppnEnabled, isProforma = false) {
         const hasFooter = !!(footerLeft || footerRight);
         htmlOutput += `
         <div class="invoice-page ${isLastPage ? 'is-last-page' : ''}${hasFooter ? ' has-footer' : ''}">
-            ${headerHtml}
-            ${infoRowHtml}
-            <div class="invoice-items-table-wrap">
-            <table class="invoice-items-table">
-                <thead>
-                    <tr>
-                        <th style="text-align: center; width: 5%;">No.</th>
-                        <th style="text-align: left; width: 38%;">Produk</th>
-                        <th style="text-align: center; width: 10%;">Satuan</th>
-                        <th style="text-align: center; width: 7%;">Qty</th>
-                        <th style="text-align: right; width: 18%;">Harga</th>
-                        <th style="text-align: right; width: 22%;">Total</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    ${rowsHtml}
-                </tbody>
-            </table>
+            <div class="invoice-content-wrap">
+                ${headerHtml}
+                ${infoRowHtml}
+                <div class="invoice-items-table-wrap">
+                <table class="invoice-items-table">
+                    <colgroup>
+                        <col style="width: 5%;">
+                        <col style="width: 40%;">
+                        <col style="width: 9%;">
+                        <col style="width: 6%;">
+                        <col style="width: 17%;">
+                        <col style="width: 23%;">
+                    </colgroup>
+                    <thead>
+                        <tr>
+                            <th style="text-align: center;">No.</th>
+                            <th style="text-align: left;">Produk</th>
+                            <th style="text-align: center;">Satuan</th>
+                            <th style="text-align: center;">Qty</th>
+                            <th style="text-align: right;">Harga</th>
+                            <th style="text-align: right;">Total</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        ${rowsHtml}
+                    </tbody>
+                </table>
+                </div>
+                ${bersambungHtml}
+                ${bottomHtml}
             </div>
-            ${bersambungHtml}
-            ${bottomHtml}
             ${footerHtml}
         </div>`;
     });

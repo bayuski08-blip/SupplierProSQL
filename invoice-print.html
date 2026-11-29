@@ -26,7 +26,7 @@
              * Kertas 241.3 × 139.7 mm. Lubang tractor ±12.7mm kiri+kanan,
              * area cetak efektif Epson LQ-590 (80-col) ~203.2mm.
              * ppl + ppr = total horizontal margin; ppt + ppb = total vertikal margin.
-             * Lebar konten efektif = 241.3 - ppl - ppr = 241.3 - 14 - 26 = 201.3mm
+             * Lebar konten efektif = 241.3 - ppl - ppr = 241.3 - 14 - 30 = 197.3mm
              * Tinggi konten efektif = 138 - ppt - ppb = 138 - 8 - 5 = 125mm
              *
              * pox / poy: offset fine-tune per printer/klien (mm), bisa + atau -.
@@ -36,7 +36,7 @@
             --ppt: 8mm;      /* padding-top    */
             --ppb: 5mm;      /* padding-bottom */
             --ppl: 14mm;     /* padding-left   */
-            --ppr: 26mm;     /* padding-right  */
+            --ppr: 30mm;     /* padding-right  */
             --pox: 0mm;      /* offset-x (kanan positif) */
             --poy: 0mm;      /* offset-y (bawah positif) */
         }
@@ -267,11 +267,17 @@
             .invoice-page.has-footer {
                 padding-bottom: calc(var(--ppb) + 6mm) !important;
             }
+            /* Wrapper tunggal konten di dalam .invoice-page agar semua elemen
+               (header, info, tabel, ringkasan) berbagi lebar konten efektif yang sama */
+            .invoice-content-wrap {
+                width: 100% !important;
+                max-width: 100% !important;
+                box-sizing: border-box !important;
+            }
             /* Wrapper tabel: ikut tinggi alami konten */
             .invoice-items-table-wrap {
                 flex: none !important;
                 overflow: visible !important;
-                /* Lebar penuh konten — tidak melebihi area cetak */
                 width: 100% !important;
                 max-width: 100% !important;
             }
@@ -287,6 +293,27 @@
             .invoice-items-table tbody tr {
                 break-inside: avoid !important;
                 page-break-inside: avoid !important;
+            }
+            /* Kolom Produk boleh wrap ke 2 baris */
+            .invoice-items-table th:nth-child(2),
+            .invoice-items-table td:nth-child(2) {
+                white-space: normal !important;
+                overflow-wrap: anywhere !important;
+                word-break: break-word !important;
+            }
+            /* Kolom Harga (5) dan Total (6): rata kanan, tabular-nums, muat miliaran */
+            .invoice-items-table th:nth-child(5),
+            .invoice-items-table td:nth-child(5),
+            .invoice-items-table th:nth-child(6),
+            .invoice-items-table td:nth-child(6) {
+                text-align: right !important;
+                padding-right: 2mm !important;
+                white-space: nowrap !important;
+                font-variant-numeric: tabular-nums !important;
+            }
+            .invoice-items-table td:nth-child(5),
+            .invoice-items-table td:nth-child(6) {
+                font-size: 8.2pt !important;
             }
             /* Blok tanda tangan + total: menempel dekat setelah tabel, margin tetap 3mm */
             .invoice-bottom {
@@ -317,9 +344,11 @@
                 width: auto !important;
                 max-width: 68mm !important;
                 flex-shrink: 0 !important;
+                font-variant-numeric: tabular-nums !important;
             }
             .invoice-totals td {
                 white-space: nowrap !important;
+                font-variant-numeric: tabular-nums !important;
             }
             /* Footer halaman: absolute di dasar, menggunakan safe area vars */
             .invoice-page-footer {
@@ -342,8 +371,8 @@
                 overflow-wrap: anywhere !important;
             }
             .invoice-header-right {
-                flex: 0 0 43% !important;
-                max-width: 85mm !important;
+                flex: 0 0 42% !important;
+                max-width: 80mm !important;
                 min-width: 0 !important;
                 overflow: hidden !important;
                 overflow-wrap: anywhere !important;

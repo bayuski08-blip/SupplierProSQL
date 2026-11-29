@@ -236,10 +236,10 @@ function addCalibrateOverlays(v) {
  * - C_LAST: max items halaman terakhir (compact header + total + ttd)
  */
 function paginateItems(items, config = {}) {
-    const C_SINGLE = config.C_SINGLE || 9;
-    const C_P1 = config.C_P1 || 12;
-    const C_MID = config.C_MID || 15;
-    const C_LAST = config.C_LAST || 12;
+    const C_SINGLE = config.C_SINGLE || 10;
+    const C_P1 = config.C_P1 || 13;
+    const C_MID = config.C_MID || 16;
+    const C_LAST = config.C_LAST || 13;
 
     const totalItems = items.length;
     if (totalItems === 0) return [[]];
@@ -322,10 +322,10 @@ function renderInvoice(data, ppnEnabled, isProforma = false) {
     }
 
     const pages = paginateItems(items, {
-        C_SINGLE: 9,
-        C_P1: 12,
-        C_MID: 15,
-        C_LAST: 12
+        C_SINGLE: 10,
+        C_P1: 13,
+        C_MID: 16,
+        C_LAST: 13
     });
 
     const totalPages = pages.length;
@@ -588,11 +588,11 @@ function renderInvoice(data, ppnEnabled, isProforma = false) {
                 <table class="invoice-items-table">
                     <colgroup>
                         <col style="width: 5%;">
-                        <col style="width: 40%;">
+                        <col style="width: 50%;">
                         <col style="width: 9%;">
                         <col style="width: 6%;">
-                        <col style="width: 17%;">
-                        <col style="width: 23%;">
+                        <col style="width: 14%;">
+                        <col style="width: 16%;">
                     </colgroup>
                     <thead>
                         <tr>

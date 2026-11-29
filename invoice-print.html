@@ -216,10 +216,11 @@
                 overflow: visible !important;
                 box-shadow: none !important;
             }
-            /* Setiap .invoice-page = 1 lembar fisik kertas */
+            /* Setiap .invoice-page = 1 lembar fisik kertas
+               position:relative agar footer bisa absolute ke dasar */
             .invoice-page {
-                display: flex !important;
-                flex-direction: column !important;
+                display: block !important;
+                position: relative !important;
                 background: white !important;
                 box-shadow: none !important;
                 width: 241.3mm !important;
@@ -238,11 +239,11 @@
                 page-break-after: auto !important;
                 break-after: auto !important;
             }
-            /* Tabel item mengisi ruang tersisa dalam flex column */
+            /* Wrapper tabel: TIDAK flex-grow — ikut tinggi alami konten,
+               agar blok ringkasan langsung menyusul tabel tanpa ruang kosong */
             .invoice-items-table-wrap {
-                flex: 1 1 auto;
-                overflow: hidden;
-                min-height: 0;
+                flex: none !important;
+                overflow: visible !important;
             }
             .invoice-items-table {
                 table-layout: fixed;
@@ -255,24 +256,30 @@
                 break-inside: avoid !important;
                 page-break-inside: avoid !important;
             }
+            /* Blok tanda tangan + total: langsung setelah tabel, margin tetap */
             .invoice-bottom {
                 break-inside: avoid !important;
                 page-break-inside: avoid !important;
-                flex-shrink: 0 !important;
+                margin-top: 5mm !important;
             }
             .invoice-signatures,
             .invoice-totals {
                 break-inside: avoid !important;
                 page-break-inside: avoid !important;
             }
-            /* Footer halaman selalu di bawah, tidak terdorong keluar */
+            /* Footer halaman: absolute di dasar .invoice-page (position:relative)
+               agar tidak mendorong konten dan tidak keluar halaman */
             .invoice-page-footer {
-                flex-shrink: 0 !important;
-                margin-top: auto !important;
-                padding-top: 2pt !important;
+                position: absolute !important;
+                bottom: 3mm !important;
+                left: 6mm !important;
+                right: 6mm !important;
+                margin-top: 0 !important;
+                padding-top: 0 !important;
             }
-            .invoice-bersambung {
-                flex-shrink: 0 !important;
+            /* Halaman dengan footer: tambah padding-bottom agar konten tidak tertimpa */
+            .invoice-page.has-footer {
+                padding-bottom: 9mm !important;
             }
             .no-print {
                 display: none !important;

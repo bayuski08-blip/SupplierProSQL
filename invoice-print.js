@@ -423,7 +423,7 @@ function renderInvoice(data, ppnEnabled, isProforma = false) {
             ` : '';
 
             bottomHtml = `
-            <div class="invoice-bottom" style="display: flex; justify-content: space-between; align-items: flex-end; color: #000; margin-top: 4pt;">
+            <div class="invoice-bottom" style="display: flex; justify-content: space-between; align-items: flex-start; color: #000; margin-top: 5mm;">
                 <!-- Signatures -->
                 ${signaturesHtml}
 
@@ -452,8 +452,9 @@ function renderInvoice(data, ppnEnabled, isProforma = false) {
         </div>` : '';
 
         // ─── 7. RAKIT HALAMAN ─────────────────────────────────────────────────
+        const hasFooter = !!(footerLeft || footerRight);
         htmlOutput += `
-        <div class="invoice-page ${isLastPage ? 'is-last-page' : ''}">
+        <div class="invoice-page ${isLastPage ? 'is-last-page' : ''}${hasFooter ? ' has-footer' : ''}">
             ${headerHtml}
             ${infoRowHtml}
             <div class="invoice-items-table-wrap">

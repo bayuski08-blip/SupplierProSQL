@@ -101,7 +101,7 @@ const PRINT_DEFAULTS = {
     ppt: 8,   // padding-top mm
     ppb: 5,   // padding-bottom mm
     ppl: 14,  // padding-left mm
-    ppr: 16,  // padding-right mm
+    ppr: 26,  // padding-right mm (lebar konten efektif = 241.3 - 14 - 26 = 201.3mm)
     pox: 0,   // offset-x mm
     poy: 0,   // offset-y mm
 };
@@ -185,16 +185,18 @@ async function initPrintVars() {
 }
 
 function addCalibrateOverlays(v) {
+    const effW = (241.3 - v.ppl - v.ppr).toFixed(1);
+    const effH = (138 - v.ppt - v.ppb).toFixed(1);
     // Add calibration box + corner labels to every .invoice-page
     // (injected after renderInvoice populates the container)
-    document.querySelectorAll('.invoice-page').forEach((pg, i) => {
+    document.querySelectorAll('.invoice-page').forEach((pg) => {
         const box = document.createElement('div');
         box.className = 'calibrate-box';
         const corners = [
-            { cls: 'cal-tl', text: `↑${v.ppt}mm ←${v.ppl}mm` },
-            { cls: 'cal-tr', text: `↑${v.ppt}mm ${v.ppr}mm→` },
-            { cls: 'cal-bl', text: `${v.ppb}mm↓ ←${v.ppl}mm  ox:${v.pox} oy:${v.poy}` },
-            { cls: 'cal-br', text: `${v.ppb}mm↓ ${v.ppr}mm→` },
+            { cls: 'cal-tl', text: `T:${v.ppt}mm L:${v.ppl}mm` },
+            { cls: 'cal-tr', text: `W:${effW}mm | R-edge:${v.ppr}mm` },
+            { cls: 'cal-bl', text: `B:${v.ppb}mm H:${effH}mm ox:${v.pox} oy:${v.poy}` },
+            { cls: 'cal-br', text: `R-edge:${v.ppr}mm →` },
         ];
         corners.forEach(c => {
             const el = document.createElement('span');
@@ -355,7 +357,7 @@ function renderInvoice(data, ppnEnabled, isProforma = false) {
 
             // Blok kiri: logo + perusahaan (flex, sejajar vertikal)
             const leftBlockHtml = `
-            <div style="flex: 0 0 55%; display: flex; align-items: flex-start; gap: 8pt;">
+            <div class="invoice-header-left" style="flex: 0 0 55%; min-width: 0; display: flex; align-items: flex-start; gap: 8pt;">
                 <div style="flex-shrink: 0; width: 68pt; display: flex; align-items: center;">
                     ${logoHtml}
                 </div>
@@ -394,19 +396,19 @@ function renderInvoice(data, ppnEnabled, isProforma = false) {
                 </tr>` : '';
 
             const rightBlockHtml = `
-            <div class="invoice-header-info invoice-header-right" style="flex: 0 0 44%; min-width: 0; padding-top: 2pt;">
+            <div class="invoice-header-info invoice-header-right" style="flex: 0 0 43%; max-width: 85mm; min-width: 0; padding-top: 2pt;">
                 <table style="border: none; width: 100%; border-collapse: collapse; table-layout: fixed;">
                     <tr>
-                        <td style="font-weight: bold; padding: 0.5pt 4pt 0.5pt 0; white-space: nowrap; vertical-align: top; font-size: 8.5pt; width: 82pt;">Nama Customer</td>
-                        <td style="padding: 0.5pt 0; font-size: 8.5pt; vertical-align: top; word-break: break-word;">: ${customerName}</td>
+                        <td style="font-weight: bold; padding: 0.5pt 4pt 0.5pt 0; white-space: nowrap; vertical-align: top; font-size: 8.5pt; width: 76pt;">Nama Customer</td>
+                        <td style="padding: 0.5pt 0; font-size: 8.5pt; vertical-align: top; overflow-wrap: anywhere; word-break: break-word;">: ${customerName}</td>
                     </tr>
                     <tr>
                         <td style="font-weight: bold; padding: 0.5pt 4pt 0.5pt 0; white-space: nowrap; vertical-align: top; font-size: 8.5pt;">Alamat Customer</td>
-                        <td style="padding: 0.5pt 0; font-size: 8.5pt; vertical-align: top; word-break: break-word;">: ${customer.address || '-'}</td>
+                        <td style="padding: 0.5pt 0; font-size: 8.5pt; vertical-align: top; overflow-wrap: anywhere; word-break: break-word;">: ${customer.address || '-'}</td>
                     </tr>
                     <tr>
                         <td style="font-weight: bold; padding: 0.5pt 4pt 0.5pt 0; white-space: nowrap; vertical-align: top; font-size: 8.5pt;">WhatsApp / Telepon</td>
-                        <td style="padding: 0.5pt 0; font-size: 8.5pt; vertical-align: top; word-break: break-word;">: ${customerPhone}</td>
+                        <td style="padding: 0.5pt 0; font-size: 8.5pt; vertical-align: top; overflow-wrap: anywhere; word-break: break-word;">: ${customerPhone}</td>
                     </tr>
                     ${berlakuRowHtml}
                     ${refInvoiceRowHtml}
@@ -414,7 +416,7 @@ function renderInvoice(data, ppnEnabled, isProforma = false) {
             </div>`;
 
             headerHtml = `
-            <div style="display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 3pt; border-bottom: 1.5pt solid #000; padding-bottom: 4pt;">
+            <div class="invoice-header-row" style="display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 3pt; border-bottom: 1.5pt solid #000; padding-bottom: 4pt;">
                 ${leftBlockHtml}
                 ${rightBlockHtml}
             </div>`;
@@ -548,7 +550,7 @@ function renderInvoice(data, ppnEnabled, isProforma = false) {
                 ${signaturesHtml}
 
                 <!-- Totals (kanan, sejajar vertikal dengan label TTD) -->
-                <div class="invoice-totals" style="min-width: 190pt; max-width: 210pt; flex-shrink: 0; font-size: 8.5pt; align-self: flex-start; margin-top: 0;">
+                <div class="invoice-totals" style="min-width: 0; max-width: 68mm; flex-shrink: 0; font-size: 8.5pt; align-self: flex-start; margin-top: 0;">
                     <table style="width: 100%; border-collapse: collapse; border: none;">
                         ${subTotalRowHtml}
                         ${diskonRowHtml}
@@ -581,12 +583,12 @@ function renderInvoice(data, ppnEnabled, isProforma = false) {
             <table class="invoice-items-table">
                 <thead>
                     <tr>
-                        <th style="text-align: center; width: 4%;">No.</th>
-                        <th style="text-align: left; width: 44%;">Produk</th>
+                        <th style="text-align: center; width: 5%;">No.</th>
+                        <th style="text-align: left; width: 38%;">Produk</th>
                         <th style="text-align: center; width: 10%;">Satuan</th>
                         <th style="text-align: center; width: 7%;">Qty</th>
-                        <th style="text-align: right; width: 17%;">Harga</th>
-                        <th style="text-align: right; width: 18%;">Total</th>
+                        <th style="text-align: right; width: 18%;">Harga</th>
+                        <th style="text-align: right; width: 22%;">Total</th>
                     </tr>
                 </thead>
                 <tbody>

@@ -3584,3 +3584,279 @@ body.modal-open {
     background: #fef3c7;
     color: #92400e;
 }
+
+/* ==========================================================================
+   Mobile Layout Redesign — Order / Kasir (<= 768px only)
+   ========================================================================== */
+@media (max-width: 768px) {
+    #page-pos .pos-layout {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        height: auto;
+        min-width: 0;
+    }
+
+    #page-pos .pos-cart {
+        display: contents;
+    }
+
+    #page-pos #pos-edit-mode-banner {
+        order: 0;
+        width: 100%;
+        min-width: 0;
+        margin-bottom: 0 !important;
+    }
+
+    /* 1. Header Keranjang */
+    #page-pos .pos-cart-header {
+        order: 1;
+        background: white;
+        border: 1px solid var(--gray-200);
+        border-radius: var(--border-radius);
+        padding: 0.75rem 1rem;
+        width: 100%;
+        min-width: 0;
+    }
+
+    /* 2. Pelanggan */
+    #page-pos .pos-customer-select {
+        order: 2;
+        background: white;
+        border: 1px solid var(--gray-200);
+        border-radius: var(--border-radius);
+        padding: 0.75rem 1rem;
+        width: 100%;
+        min-width: 0;
+        position: relative;
+        z-index: 30;
+        overflow: visible;
+    }
+
+    #page-pos .customer-search-wrapper,
+    #page-pos .customer-search-wrapper > div:first-child,
+    #page-pos #pos-customer-search {
+        min-width: 0;
+        max-width: 100%;
+    }
+
+    #page-pos #pos-customer-search {
+        flex: 1;
+    }
+
+    /* 3. Produk (search + chip tetap di atas, hanya daftar produk yang scroll internal) */
+    #page-pos .pos-products {
+        order: 3;
+        width: 100%;
+        min-width: 0;
+        overflow: hidden;
+    }
+
+    #page-pos .pos-products-header {
+        padding: 0.75rem;
+        gap: 0.6rem;
+        flex-direction: column;
+        align-items: stretch;
+        flex-wrap: nowrap;
+    }
+
+    #page-pos .pos-products-header .toolbar-search {
+        width: 100%;
+        min-width: 0;
+        padding: 0.5rem 0.75rem;
+    }
+
+    #page-pos .pos-products-header .toolbar-search input {
+        width: 100%;
+        min-width: 0;
+        flex: 1;
+    }
+
+    #page-pos #pos-category-tabs {
+        display: flex;
+        flex-wrap: nowrap;
+        gap: 0.45rem;
+        overflow-x: auto;
+        overflow-y: hidden;
+        white-space: nowrap;
+        scrollbar-width: none;
+        -ms-overflow-style: none;
+        -webkit-overflow-scrolling: touch;
+        max-width: 100%;
+        padding-bottom: 2px;
+    }
+
+    #page-pos #pos-category-tabs::-webkit-scrollbar {
+        display: none;
+    }
+
+    #page-pos .pos-category-tab {
+        white-space: nowrap;
+        flex-shrink: 0;
+        min-height: 40px;
+        display: inline-flex;
+        align-items: center;
+    }
+
+    #page-pos .pos-product-grid {
+        flex: none;
+        min-height: 150px;
+        max-height: 245px;
+        overflow-y: auto;
+        overflow-x: hidden;
+        -webkit-overflow-scrolling: touch;
+        overscroll-behavior: contain;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 0.55rem;
+        padding: 0.75rem;
+    }
+
+    #page-pos .pos-product-card {
+        padding: 0.65rem 0.5rem;
+        min-width: 0;
+    }
+
+    #page-pos .pos-product-emoji {
+        font-size: 1.5rem;
+        margin-bottom: 0.25rem;
+    }
+
+    #page-pos .pos-product-name {
+        font-size: 0.78rem;
+    }
+
+    #page-pos .pos-product-price {
+        font-size: 0.75rem;
+    }
+
+    #page-pos .pos-product-stock {
+        font-size: 0.66rem;
+    }
+
+    /* 4. Isi Keranjang (mengikuti scroll halaman) */
+    #page-pos .pos-cart-items {
+        order: 4;
+        flex: none;
+        max-height: none;
+        overflow: visible;
+        background: white;
+        border: 1px solid var(--gray-200);
+        border-radius: var(--border-radius);
+        width: 100%;
+        min-width: 0;
+    }
+
+    #page-pos .cart-item {
+        padding: 0.75rem 0.9rem;
+        min-width: 0;
+    }
+
+    #page-pos .cart-item-row {
+        flex-wrap: wrap;
+        gap: 0.5rem;
+    }
+
+    #page-pos .cart-item-info {
+        flex: 1 1 100%;
+        min-width: 0;
+    }
+
+    #page-pos .cart-item-name {
+        white-space: normal;
+        word-break: break-word;
+    }
+
+    #page-pos .cart-item-price-edit {
+        margin-top: 0.25rem;
+    }
+
+    #page-pos .cart-price-input {
+        min-height: 38px;
+        font-size: 0.85rem !important;
+    }
+
+    #page-pos .cart-qty-btn {
+        width: 40px;
+        height: 44px;
+        font-size: 1rem;
+    }
+
+    #page-pos .cart-qty-input {
+        min-height: 44px;
+        width: 48px !important;
+    }
+
+    #page-pos .cart-item-total {
+        margin-left: auto;
+        font-size: 0.88rem;
+    }
+
+    #page-pos .cart-fee-toggle {
+        min-height: 44px;
+        padding: 0.25rem 0.55rem;
+        font-size: 0.75rem;
+    }
+
+    #page-pos .cart-item-remove {
+        min-width: 40px;
+        min-height: 44px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+    }
+
+    #page-pos .cart-item-fee-row {
+        flex-wrap: wrap;
+        gap: 0.4rem;
+    }
+
+    #page-pos .cart-item-fee-input {
+        min-height: 38px;
+        flex: 1 1 90px;
+        max-width: none !important;
+    }
+
+    /* 5. Ringkasan, Pembayaran, Tanggal Order & Tombol Aksi */
+    #page-pos .pos-cart-footer {
+        order: 5;
+        background: white;
+        border: 1px solid var(--gray-200);
+        border-radius: var(--border-radius);
+        padding: 0.9rem 1rem;
+        width: 100%;
+        min-width: 0;
+        overflow: visible;
+    }
+
+    #page-pos .cart-summary-row.total {
+        font-size: 1.2rem;
+    }
+
+    #page-pos .cart-footer-row-2col {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        gap: 0.5rem;
+    }
+
+    #page-pos .cart-footer-row-2col select,
+    #page-pos .cart-footer-row-2col input[type="date"] {
+        min-height: 44px;
+        font-size: 0.85rem;
+    }
+
+    #page-pos .cart-actions-row {
+        flex-direction: column;
+        gap: 0.5rem;
+    }
+
+    #page-pos .cart-actions-row .btn-checkout,
+    #page-pos .cart-actions-row .btn-proforma-checkout,
+    #page-pos #pos-edit-actions-row .btn-checkout,
+    #page-pos #pos-edit-actions-row .btn-proforma-checkout {
+        width: 100%;
+        min-height: 44px;
+    }
+
+    #page-pos #pos-edit-actions-row {
+        flex-direction: column;
+    }
+}

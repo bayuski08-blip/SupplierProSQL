@@ -1831,10 +1831,20 @@
                                 <input type="date" id="sr-to" class="form-input" onchange="onSalesReportDateInput()">
                             </div>
                             <div class="sr-field">
-                                <label for="sr-customer">Pelanggan</label>
-                                <select id="sr-customer" class="filter-select">
-                                    <option value="all">Semua Pelanggan</option>
-                                </select>
+                                <label for="sr-customer-input">Pelanggan</label>
+                                <div id="sr-customer-container" class="combobox-container sr-customer-combobox">
+                                    <input type="text" id="sr-customer-input"
+                                        class="form-input combobox-input sr-combobox-input"
+                                        placeholder="Semua Pelanggan" autocomplete="off"
+                                        role="combobox" aria-autocomplete="list" aria-expanded="false"
+                                        aria-controls="sr-customer-dropdown" aria-haspopup="listbox">
+                                    <button type="button" id="sr-customer-clear" class="sr-combobox-clear"
+                                        title="Hapus pilihan pelanggan" aria-label="Hapus pilihan pelanggan"
+                                        style="display:none;">&times;</button>
+                                    <input type="hidden" id="sr-customer" value="all">
+                                    <div id="sr-customer-dropdown" class="combobox-dropdown sr-combobox-dropdown"
+                                        role="listbox" aria-label="Daftar Pelanggan"></div>
+                                </div>
                             </div>
                             <div class="sr-field">
                                 <label for="sr-payment-type">Tipe Pembayaran</label>
@@ -6131,7 +6141,7 @@
     <script src="assets/vendor/flatpickr/flatpickr.min.js"></script>
     <script src="assets/vendor/flatpickr/id.js"></script>
     <!-- Application Script -->
-    <script src="dashboard.js?v=17"></script>
+    <script src="dashboard.js?v=18"></script>
 </body>
 
 </html>

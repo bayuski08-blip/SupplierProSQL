@@ -14711,8 +14711,222 @@ function _srComputePresetDates(preset) {
     return null;
 }
 
+let _srCustomerItems = [];
+let _srCustomerComboboxBound = false;
+let _srCustomerHighlightIdx = -1;
+let _srCustomerFilteredOptions = [];
+let _srCustomerIsOpen = false;
+
+function _srGetSelectedCustomerLabel(id) {
+    if (!id || id === 'all') return '';
+    const found = _srCustomerItems.find(c => String(c.id) === String(id));
+    return found ? found.name : '';
+}
+
+function _srUpdateCustomerClearBtn() {
+    const hiddenEl = document.getElementById('sr-customer');
+    const clearBtn = document.getElementById('sr-customer-clear');
+    if (!clearBtn || !hiddenEl) return;
+    clearBtn.style.display = (hiddenEl.value && hiddenEl.value !== 'all') ? 'flex' : 'none';
+}
+
+function _srRenderCustomerDropdown(query = '') {
+    const dropdown = document.getElementById('sr-customer-dropdown');
+    const inputEl = document.getElementById('sr-customer-input');
+    const hiddenEl = document.getElementById('sr-customer');
+    if (!dropdown || !inputEl) return;
+
+    const q = String(query || '').trim().toLowerCase();
+    const curVal = hiddenEl ? hiddenEl.value : 'all';
+
+    const options = [];
+    if (!q) {
+        options.push({ id: 'all', name: 'Semua Pelanggan', isAll: true });
+    }
+    const matched = q
+        ? _srCustomerItems.filter(c => (c.name || '').toLowerCase().includes(q))
+        : _srCustomerItems;
+    matched.forEach(c => options.push({ id: String(c.id), name: c.name, isAll: false }));
+
+    _srCustomerFilteredOptions = options;
+    _srCustomerHighlightIdx = -1;
+    dropdown.innerHTML = '';
+
+    if (options.length === 0) {
+        const emptyEl = document.createElement('div');
+        emptyEl.className = 'combobox-item-empty';
+        emptyEl.textContent = 'Pelanggan tidak ditemukan';
+        dropdown.appendChild(emptyEl);
+    } else {
+        options.forEach((opt, idx) => {
+            const div = document.createElement('div');
+            const isSelected = String(opt.id) === String(curVal);
+            div.className = 'combobox-item'
+                + (opt.isAll ? ' sr-opt-all' : '')
+                + (isSelected ? ' selected' : '');
+            div.id = `sr-cust-opt-${idx}`;
+            div.setAttribute('role', 'option');
+            div.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+            div.dataset.index = String(idx);
+            div.textContent = opt.name;
+
+            div.addEventListener('mousedown', (e) => {
+                e.preventDefault();
+                _srSelectCustomerOption(opt);
+            });
+            div.addEventListener('mouseenter', () => {
+                _srHighlightCustomerOption(idx, false);
+            });
+
+            dropdown.appendChild(div);
+        });
+    }
+
+    _srCustomerIsOpen = true;
+    dropdown.classList.add('active', 'show');
+    dropdown.style.display = 'block';
+    inputEl.setAttribute('aria-expanded', 'true');
+    inputEl.removeAttribute('aria-activedescendant');
+}
+
+function _srHighlightCustomerOption(idx, scrollIntoView = true) {
+    const dropdown = document.getElementById('sr-customer-dropdown');
+    const inputEl = document.getElementById('sr-customer-input');
+    if (!dropdown || !inputEl) return;
+
+    const itemEls = dropdown.querySelectorAll('.combobox-item');
+    itemEls.forEach(el => el.classList.remove('highlighted'));
+
+    if (idx >= 0 && idx < itemEls.length) {
+        _srCustomerHighlightIdx = idx;
+        itemEls[idx].classList.add('highlighted');
+        inputEl.setAttribute('aria-activedescendant', itemEls[idx].id);
+        if (scrollIntoView) {
+            itemEls[idx].scrollIntoView({ block: 'nearest' });
+        }
+    } else {
+        _srCustomerHighlightIdx = -1;
+        inputEl.removeAttribute('aria-activedescendant');
+    }
+}
+
+function _srSelectCustomerOption(opt) {
+    const hiddenEl = document.getElementById('sr-customer');
+    const inputEl = document.getElementById('sr-customer-input');
+    if (!hiddenEl || !inputEl) return;
+
+    if (!opt || opt.id === 'all') {
+        hiddenEl.value = 'all';
+        inputEl.value = '';
+    } else {
+        hiddenEl.value = opt.id;
+        inputEl.value = opt.name;
+    }
+    _srUpdateCustomerClearBtn();
+    _srCloseCustomerDropdown(false);
+}
+
+function _srCloseCustomerDropdown(restoreText = true) {
+    const dropdown = document.getElementById('sr-customer-dropdown');
+    const inputEl = document.getElementById('sr-customer-input');
+    const hiddenEl = document.getElementById('sr-customer');
+    _srCustomerIsOpen = false;
+    _srCustomerHighlightIdx = -1;
+
+    if (dropdown) {
+        dropdown.classList.remove('active', 'show');
+        dropdown.style.display = 'none';
+        dropdown.innerHTML = '';
+    }
+    if (inputEl) {
+        inputEl.setAttribute('aria-expanded', 'false');
+        inputEl.removeAttribute('aria-activedescendant');
+        if (restoreText && hiddenEl) {
+            inputEl.value = _srGetSelectedCustomerLabel(hiddenEl.value);
+        }
+    }
+}
+
+function _srBindCustomerCombobox() {
+    if (_srCustomerComboboxBound) return;
+    const container = document.getElementById('sr-customer-container');
+    const inputEl = document.getElementById('sr-customer-input');
+    const clearBtn = document.getElementById('sr-customer-clear');
+    const hiddenEl = document.getElementById('sr-customer');
+    if (!container || !inputEl || !hiddenEl) return;
+
+    _srCustomerComboboxBound = true;
+
+    inputEl.addEventListener('focus', () => {
+        _srRenderCustomerDropdown('');
+    });
+
+    inputEl.addEventListener('click', () => {
+        if (!_srCustomerIsOpen) {
+            _srRenderCustomerDropdown('');
+        }
+    });
+
+    inputEl.addEventListener('input', () => {
+        _srRenderCustomerDropdown(inputEl.value);
+    });
+
+    inputEl.addEventListener('keydown', (e) => {
+        if (e.key === 'Tab') {
+            _srCloseCustomerDropdown(true);
+            return;
+        }
+        if (!_srCustomerIsOpen && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+            e.preventDefault();
+            _srRenderCustomerDropdown('');
+            return;
+        }
+        if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            const len = _srCustomerFilteredOptions.length;
+            if (len > 0) {
+                _srHighlightCustomerOption((_srCustomerHighlightIdx + 1) % len);
+            }
+        } else if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            const len = _srCustomerFilteredOptions.length;
+            if (len > 0) {
+                _srHighlightCustomerOption((_srCustomerHighlightIdx - 1 + len) % len);
+            }
+        } else if (e.key === 'Enter') {
+            if (_srCustomerIsOpen) {
+                e.preventDefault();
+                if (_srCustomerHighlightIdx >= 0 && _srCustomerHighlightIdx < _srCustomerFilteredOptions.length) {
+                    _srSelectCustomerOption(_srCustomerFilteredOptions[_srCustomerHighlightIdx]);
+                } else if (_srCustomerFilteredOptions.length === 1) {
+                    _srSelectCustomerOption(_srCustomerFilteredOptions[0]);
+                }
+            }
+        } else if (e.key === 'Escape') {
+            e.preventDefault();
+            _srCloseCustomerDropdown(true);
+        }
+    });
+
+    if (clearBtn) {
+        clearBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            _srSelectCustomerOption({ id: 'all', name: 'Semua Pelanggan', isAll: true });
+            inputEl.focus();
+        });
+    }
+
+    document.addEventListener('click', (e) => {
+        if (_srCustomerIsOpen && container && !container.contains(e.target)) {
+            _srCloseCustomerDropdown(true);
+        }
+    });
+}
+
 async function _srPopulateFilterDropdowns() {
     const custEl = document.getElementById('sr-customer');
+    const custInputEl = document.getElementById('sr-customer-input');
     const ptEl = document.getElementById('sr-payment-type');
 
     if (custEl) {
@@ -14726,10 +14940,15 @@ async function _srPopulateFilterDropdowns() {
                 }
             } catch (_) { }
         }
+        _srCustomerItems = [...custs].sort((a, b) =>
+            String(a.name || '').localeCompare(String(b.name || ''), 'id', { sensitivity: 'base' })
+        );
+        _srBindCustomerCombobox();
         const curVal = custEl.value || 'all';
-        custEl.innerHTML = '<option value="all">Semua Pelanggan</option>' +
-            custs.map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`).join('');
-        custEl.value = curVal;
+        if (custInputEl && !_srCustomerIsOpen) {
+            custInputEl.value = _srGetSelectedCustomerLabel(curVal);
+        }
+        _srUpdateCustomerClearBtn();
     }
 
     if (ptEl) {

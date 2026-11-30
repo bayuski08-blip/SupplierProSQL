@@ -769,6 +769,94 @@
     height: 38px;
 }
 
+/* Searchable Customer Combobox in Laporan Penjualan */
+.sr-customer-combobox {
+    position: relative;
+    width: 100%;
+}
+
+.sr-combobox-input {
+    padding-right: 2rem !important;
+    text-overflow: ellipsis;
+}
+
+.sr-combobox-input::placeholder {
+    color: var(--gray-700);
+    opacity: 1;
+}
+
+.sr-combobox-clear {
+    position: absolute;
+    right: 4px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 28px;
+    height: 28px;
+    border: none;
+    background: transparent;
+    color: var(--gray-400);
+    font-size: 1.1rem;
+    line-height: 1;
+    cursor: pointer;
+    border-radius: 4px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    z-index: 2;
+}
+
+.sr-combobox-clear:hover {
+    color: var(--gray-700);
+    background: var(--gray-100);
+}
+
+.sr-combobox-dropdown {
+    max-height: 296px;
+    -webkit-overflow-scrolling: touch;
+    z-index: 1200;
+}
+
+.sr-combobox-dropdown .combobox-item {
+    padding: 0.5rem 0.8rem;
+    font-size: 0.85rem;
+}
+
+.sr-combobox-dropdown .combobox-item.selected {
+    background: var(--blue-50, #eff6ff);
+    color: var(--blue-700, #1d4ed8);
+    font-weight: 600;
+}
+
+.sr-combobox-dropdown .combobox-item.sr-opt-all {
+    border-bottom: 1px solid var(--gray-200);
+    font-weight: 600;
+}
+
+@media (max-width: 768px) {
+    .sr-field .sr-combobox-input {
+        min-height: 44px;
+        height: 44px;
+        padding-right: 2.75rem !important;
+    }
+
+    .sr-combobox-clear {
+        width: 44px;
+        height: 44px;
+        right: 0;
+        font-size: 1.25rem;
+    }
+
+    .sr-combobox-dropdown {
+        max-height: 240px;
+    }
+
+    .sr-combobox-dropdown .combobox-item {
+        min-height: 44px;
+        padding: 0.65rem 0.85rem;
+    }
+}
+
 .sr-actions {
     display: flex;
     gap: 0.5rem;

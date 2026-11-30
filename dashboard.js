@@ -864,6 +864,7 @@ function navigateTo(page) {
         loadCompanyProfile();
     }
     if (page === 'pricelists') {
+        ensureProductsLoadedForPOS();
         fetchPricelists();
     }
     if (page === 'proformas') {
@@ -3033,11 +3034,13 @@ function addToCart(productId) {
     if (existing) {
         existing.qty += 1;
     } else {
-        // Apply pricelist effective price if customer is selected
+        // Apply pricelist effective price & fee if customer is selected
         const eff = currentPOSCustomerEffectivePrices[productId];
         const effectivePrice = eff ? parseFloat(eff.harga_efektif) : parseFloat(product.price);
         const sumberHarga = eff ? eff.sumber_harga : 'master';
         const pricelistNama = eff ? (eff.pricelist_nama || '') : '';
+        const autoFee = (eff && eff.sumber_harga === 'pricelist') ? Math.max(0, parseFloat(eff.fee_pricelist || 0) || 0) : 0;
+        const autoFeeNotes = (eff && eff.sumber_harga === 'pricelist') ? (eff.fee_note_pricelist || '') : '';
         const cost = parseFloat(product.cost_price || product.cost || 0);
         cart.push({
             ...product,
@@ -3049,9 +3052,10 @@ function addToCart(productId) {
             pricelistNama,
             cost,
             manual_override: false,
+            fee_manual_override: false,
             qty: 1,
-            fee: 0,
-            feeNotes: ''
+            fee: autoFee,
+            feeNotes: autoFeeNotes
         });
     }
     renderCart();
@@ -3217,14 +3221,14 @@ function renderCart() {
                 <button class="cart-item-remove" onclick="removeFromCart('${item.id}')"><i data-lucide="trash-2"></i></button>
             </div>
             ${isAdmin ? `
-            <div class="cart-item-fee-row" id="fee-row-${item.id}" style="display:none;">
+            <div class="cart-item-fee-row" id="fee-row-${item.id}" style="display:${(item.fee > 0 || item.feeNotes) ? 'flex' : 'none'};">
                 <span class="cart-item-fee-label">Fee (Rp)</span>
-                <input type="number" min="0" value="${item.fee || 0}" placeholder="0"
+                <input type="number" min="0" value="${item.fee > 0 ? item.fee : ''}" placeholder="0"
                     class="cart-item-fee-input"
                     oninput="updateCartFee('${item.id}', this.value)"
                     onchange="updateCartFee('${item.id}', this.value)"
                     title="Fee internal per item (hanya terlihat admin, tidak tampil di invoice)" />
-                <input type="text" value="${item.feeNotes || ''}" placeholder="Catatan fee..."
+                <input type="text" value="${escapeHtml(item.feeNotes || '')}" placeholder="Catatan fee..."
                     class="cart-item-fee-input"
                     style="max-width:130px;"
                     oninput="updateCartFeeNotes('${item.id}', this.value)"
@@ -3278,8 +3282,10 @@ window.updateCartFee = (id, newFee) => {
     const item = cart.find(c => String(c.id) === String(id));
     if (item) {
         item.fee = Math.max(0, parseFloat(newFee) || 0);
+        item.fee_manual_override = true;
         if (posEditMode) posEditCartDirty = true;
         _updateCartRowVisual(item);
+        updateCartTotals();
     }
 };
 
@@ -3287,6 +3293,7 @@ window.updateCartFeeNotes = (id, notes) => {
     const item = cart.find(c => String(c.id) === String(id));
     if (item) {
         item.feeNotes = notes || '';
+        item.fee_manual_override = true;
         if (posEditMode) posEditCartDirty = true;
     }
 };
@@ -3873,6 +3880,8 @@ async function enterProformaEditMode(pk) {
             unit: item.unit_name_snapshot || '-',
             fee: parseFloat(item.customer_fee || 0),
             feeNotes: item.fee_notes || '',
+            fee_manual_override: true,  // Harga & fee dari snapshot, tidak di-overwrite oleh pricelist
+            manual_override: true,      // Harga dari snapshot, tidak di-overwrite oleh pricelist
             // Tandai sebagai item snapshot (harga dari proforma, bukan pricelist saat ini)
             snapshotPrice: true
         }));
@@ -10968,8 +10977,6 @@ async function commitHutangImport() {
         document.getElementById('import-state-progress').style.display = 'none';
         document.getElementById('import-state-result').style.display = 'block';
         document.getElementById('import-result-success').innerText = `Berhasil mengimpor: ${result.count} hutang outstanding.`;
-        document.getElementById('import-result-failed').innerText = parsedHutangImportData.errorRows.length > 0 ? `Dilewati (Error): ${parsedHutangImportData.errorRows.length} baris.` : '';
-
         const errList = document.getElementById('import-error-list');
         if (errList) {
             errList.innerHTML = parsedHutangImportData.errorRows.map(f => `<div style="margin-bottom:0.25rem;">${f}</div>`).join('');
@@ -11759,12 +11766,12 @@ async function handlePOSCustomerChange(customerId) {
             }
         }
 
-        // Recalculate cart prices for non-manual items (Spec 5.3 pt 4)
+        // Recalculate cart prices & fees for non-manual items (Spec 5.3 pt 4)
         if (cart && cart.length > 0) {
             let pricesAdjusted = false;
             cart.forEach(item => {
+                const eff = currentPOSCustomerEffectivePrices[item.id];
                 if (!item.manual_override) {
-                    const eff = currentPOSCustomerEffectivePrices[item.id];
                     const newPrice = eff ? parseFloat(eff.harga_efektif) : parseFloat(item.originalPrice || PRODUCTS.find(p => p.id === item.id)?.price || item.price);
                     if (item.price !== newPrice) {
                         pricesAdjusted = true;
@@ -11772,6 +11779,12 @@ async function handlePOSCustomerChange(customerId) {
                     }
                     item.sumberHarga = eff ? eff.sumber_harga : 'master';
                     item.pricelistNama = eff ? (eff.pricelist_nama || '') : '';
+                }
+                if (!item.fee_manual_override) {
+                    const newFee = (eff && eff.sumber_harga === 'pricelist') ? Math.max(0, parseFloat(eff.fee_pricelist || 0) || 0) : 0;
+                    const newFeeNotes = (eff && eff.sumber_harga === 'pricelist') ? (eff.fee_note_pricelist || '') : '';
+                    item.fee = newFee;
+                    item.feeNotes = newFeeNotes;
                 }
             });
             renderCart();
@@ -12138,7 +12151,7 @@ function renderPricelistItemsTable(items) {
 
     if (!tbody) return;
     if (!items || items.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="${showHpp ? 10 : 8}" style="text-align:center; padding:2.5rem; color:var(--gray-400);">
+        tbody.innerHTML = `<tr><td colspan="${showHpp ? 11 : 9}" style="text-align:center; padding:2.5rem; color:var(--gray-400);">
             <i data-lucide="package" style="width:28px;height:28px;margin-bottom:0.5rem;display:inline-block;opacity:0.6;"></i>
             <div>Belum ada produk di pricelist ini. Klik <strong>Tambah Produk</strong> atau <strong>Import CSV</strong> untuk mulai.</div>
         </td></tr>`;
@@ -12149,6 +12162,8 @@ function renderPricelistItemsTable(items) {
     tbody.innerHTML = items.map(item => {
         const hargaMaster = parseFloat(item.harga_master || 0);
         const hargaKhusus = parseFloat(item.harga || 0);
+        const feeVal = parseFloat(item.fee || 0);
+        const feeNoteVal = item.fee_note || '';
         const selisihRp = hargaKhusus - hargaMaster;
         const selisihPct = hargaMaster > 0 ? (selisihRp / hargaMaster * 100).toFixed(1) : 0;
         const diffColor = selisihPct < 0 ? 'var(--emerald-600)' : (selisihPct > 0 ? 'var(--rose-500)' : 'var(--gray-400)');
@@ -12173,6 +12188,24 @@ function renderPricelistItemsTable(items) {
                     onchange="savePricelistItemPrice('${item.product_id}', this.value, this)"
                     style="width:130px; text-align:right; font-weight:600;"
                     title="Ubah harga khusus">
+            </td>
+            <td style="text-align:right;">
+                <div style="display:flex; flex-direction:column; gap:0.25rem; align-items:flex-end;">
+                    <input type="number" class="inline-price-input pl-fee-input"
+                        value="${feeVal > 0 ? formatNumberTrim(feeVal) : ''}"
+                        placeholder="0"
+                        min="0" step="any"
+                        onchange="savePricelistItemFee('${item.product_id}', this.closest('td'))"
+                        style="width:155px; text-align:right; font-weight:600;"
+                        title="Fee (Rp), kosong dianggap 0">
+                    <input type="text" class="inline-price-input pl-fee-note-input"
+                        value="${escapeHtml(feeNoteVal)}"
+                        placeholder="Catatan fee..."
+                        maxlength="255"
+                        onchange="savePricelistItemFee('${item.product_id}', this.closest('td'))"
+                        style="width:155px; text-align:left; font-size:0.78rem; padding:0.2rem 0.4rem;"
+                        title="Catatan fee (opsional)">
+                </div>
             </td>
             <td style="text-align:right; font-weight:600; color:${diffColor}; font-size:0.85rem;">
                 ${selisihRp >= 0 ? '+' : ''}${rp(selisihRp)}<br>
@@ -12225,6 +12258,54 @@ async function savePricelistItemPrice(productId, newPrice, inputEl) {
         }
     } catch (err) {
         showToast('Gagal menyimpan harga', 'error');
+    }
+}
+
+// ── savePricelistItemFee ───────────────────────────────────────────────────
+async function savePricelistItemFee(productId, cellEl) {
+    const id = activePricelistId;
+    if (!id || !cellEl) return;
+    const feeInp = cellEl.querySelector('.pl-fee-input');
+    const noteInp = cellEl.querySelector('.pl-fee-note-input');
+    const orig = pricelistDetailData?.items?.find(i => String(i.product_id) === String(productId));
+    if (!orig) return;
+
+    const rawFee = feeInp ? feeInp.value.trim() : '';
+    const fee = rawFee === '' ? 0 : parseFloat(rawFee);
+    if (!Number.isFinite(fee) || fee < 0) {
+        showToast('Fee tidak boleh negatif!', 'warning');
+        if (feeInp) {
+            const prevFee = parseFloat(orig.fee || 0);
+            feeInp.value = prevFee > 0 ? formatNumberTrim(prevFee) : '';
+        }
+        return;
+    }
+    const fee_note = noteInp ? (noteInp.value.trim().slice(0, 255) || null) : null;
+
+    try {
+        const res = await fetch(`/api/pricelists/${id}/items`, {
+            method: 'PUT',
+            headers: getAuthHeaders(),
+            body: JSON.stringify({
+                items: [{
+                    product_id: productId,
+                    harga: parseFloat(orig.harga),
+                    fee,
+                    fee_note
+                }]
+            })
+        });
+        if (res.ok) {
+            orig.fee = fee;
+            orig.fee_note = fee_note;
+            if (feeInp) feeInp.value = fee > 0 ? formatNumberTrim(fee) : '';
+            showToast('Fee berhasil disimpan', 'success');
+        } else {
+            const data = await res.json();
+            showToast(data.error || 'Gagal menyimpan fee', 'error');
+        }
+    } catch (err) {
+        showToast('Gagal menyimpan fee', 'error');
     }
 }
 
@@ -12292,10 +12373,11 @@ function filterPricelistItems() {
 }
 
 // ── Modal Add Products to Pricelist ───────────────────────────────────────
-function openAddPricelistProductsModal() {
+async function openAddPricelistProductsModal() {
     const id = activePricelistId;
     if (!id) return;
-    const existingIds = new Set((pricelistDetailData?.items || []).map(i => i.product_id));
+    await ensureProductsLoadedForPOS();
+    const existingIds = new Set((pricelistDetailData?.items || []).map(i => String(i.product_id)));
 
     // Populate category filter
     const catSelect = document.getElementById('add-pl-prod-category');
@@ -12306,7 +12388,7 @@ function openAddPricelistProductsModal() {
     }
 
     // Filter available products
-    addPlAvailableProducts = PRODUCTS.filter(p => !existingIds.has(p.id));
+    addPlAvailableProducts = PRODUCTS.filter(p => !existingIds.has(String(p.id)));
 
     const searchInput = document.getElementById('add-pl-prod-search');
     if (searchInput) searchInput.value = '';
@@ -12462,7 +12544,7 @@ async function submitAddPricelistProducts() {
 }
 
 // ── Modal CSV Import ──────────────────────────────────────────────────────
-function openPricelistCsvModal() {
+async function openPricelistCsvModal() {
     plCsvParsedRows = [];
     const previewContainer = document.getElementById('pl-csv-preview-container');
     const previewBody = document.getElementById('pl-csv-preview-body');
@@ -12477,13 +12559,15 @@ function openPricelistCsvModal() {
     if (submitBtn) submitBtn.disabled = true;
 
     openModal('modal-import-pricelist-csv');
+    await ensureProductsLoadedForPOS();
 }
 
-function downloadPricelistCsvTemplate() {
-    const lines = ['kode_produk,harga'];
+async function downloadPricelistCsvTemplate() {
+    await ensureProductsLoadedForPOS();
+    const lines = ['kode_produk,harga,fee,catatan_fee'];
     const sample = PRODUCTS.slice(0, 5);
     sample.forEach(p => {
-        lines.push(`${p.sku || p.id},${Math.round(p.price || 50000)}`);
+        lines.push(`${p.sku || p.id},${Math.round(p.price || 50000)},0,`);
     });
     const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -12529,6 +12613,8 @@ function parsePricelistCsvText(text) {
     let startIndex = 0;
     let codeCol = 0;
     let priceCol = 1;
+    let feeCol = -1;
+    let feeNoteCol = -1;
 
     // Check if line 0 is a header
     const headerCols = firstLine.split(delimiter).map(c => c.replace(/"/g, '').trim().toLowerCase());
@@ -12537,8 +12623,16 @@ function parsePricelistCsvText(text) {
         startIndex = 1;
         const foundCode = headerCols.findIndex(c => c.includes('kode') || c.includes('sku') || c.includes('product') || c === 'id');
         const foundPrice = headerCols.findIndex(c => c.includes('harga') || c.includes('price'));
+        const foundFeeNote = headerCols.findIndex(c => c.includes('catatan') || c.includes('note'));
+        const foundFee = headerCols.findIndex((c, idx) => idx !== foundFeeNote && (c === 'fee' || c.includes('fee')));
         if (foundCode !== -1) codeCol = foundCode;
         if (foundPrice !== -1) priceCol = foundPrice;
+        if (foundFee !== -1) feeCol = foundFee;
+        if (foundFeeNote !== -1) feeNoteCol = foundFeeNote;
+    } else if (headerCols.length >= 3) {
+        // Positional fallback if no header row: kode, harga, fee, catatan_fee
+        feeCol = 2;
+        if (headerCols.length >= 4) feeNoteCol = 3;
     }
 
     const previewBody = document.getElementById('pl-csv-preview-body');
@@ -12559,6 +12653,8 @@ function parsePricelistCsvText(text) {
         const cols = rawLine.split(delimiter).map(c => c.replace(/"/g, '').trim());
         const codeInput = cols[codeCol] || '';
         const priceInput = cols[priceCol] || '';
+        const feeInput = feeCol !== -1 ? (cols[feeCol] || '') : '';
+        const feeNoteInput = feeNoteCol !== -1 ? (cols[feeNoteCol] || '').slice(0, 255) : '';
 
         const lineNum = i + 1;
         let isValid = true;
@@ -12589,20 +12685,35 @@ function parsePricelistCsvText(text) {
             }
         }
 
+        let feeNum = 0;
+        if (isValid && feeCol !== -1 && feeInput !== '') {
+            const parsedFee = parseFloat(feeInput.replace(/[^\d.-]/g, ''));
+            if (!Number.isFinite(parsedFee) || parsedFee < 0) {
+                isValid = false;
+                errorReason = 'Fee tidak valid (tidak boleh negatif)';
+            } else {
+                feeNum = parsedFee;
+            }
+        }
+
         if (isValid && matchedProduct) {
             validCount++;
             dedupMap.set(matchedProduct.id, {
                 product_id: matchedProduct.id,
                 harga: hargaNum,
+                fee: feeNum,
+                fee_note: feeNoteInput || null,
                 name: matchedProduct.name,
                 code: codeInput
             });
             htmlRows.push(`
                 <tr style="background:#f0fdf4;">
                     <td style="font-size:0.8rem; color:var(--gray-500);">${lineNum}</td>
-                    <td style="font-weight:600; font-size:0.85rem;">${codeInput}</td>
-                    <td style="font-weight:500;">${matchedProduct.name}</td>
+                    <td style="font-weight:600; font-size:0.85rem;">${escapeHtml(codeInput)}</td>
+                    <td style="font-weight:500;">${escapeHtml(matchedProduct.name)}</td>
                     <td style="text-align:right; font-weight:600; color:var(--emerald-600);">${rp(hargaNum)}</td>
+                    <td style="text-align:right; font-weight:500; color:var(--gray-700);">${feeNum > 0 ? rp(feeNum) : '0'}</td>
+                    <td style="font-size:0.8rem; color:var(--gray-600);">${feeNoteInput ? escapeHtml(feeNoteInput) : '—'}</td>
                     <td><span class="badge-status aman">Valid</span></td>
                 </tr>
             `);
@@ -12611,10 +12722,12 @@ function parsePricelistCsvText(text) {
             htmlRows.push(`
                 <tr style="background:#fef2f2;">
                     <td style="font-size:0.8rem; color:var(--gray-500);">${lineNum}</td>
-                    <td style="font-weight:600; font-size:0.85rem;">${codeInput || '-'}</td>
-                    <td style="color:var(--gray-400);">${matchedProduct?.name || '—'}</td>
-                    <td style="text-align:right; color:var(--gray-400);">${priceInput || '—'}</td>
-                    <td><span class="badge-status bad" style="font-size:0.75rem;">${errorReason}</span></td>
+                    <td style="font-weight:600; font-size:0.85rem;">${escapeHtml(codeInput || '-')}</td>
+                    <td style="color:var(--gray-400);">${matchedProduct?.name ? escapeHtml(matchedProduct.name) : '—'}</td>
+                    <td style="text-align:right; color:var(--gray-400);">${escapeHtml(priceInput || '—')}</td>
+                    <td style="text-align:right; color:var(--gray-400);">${escapeHtml(feeInput || '—')}</td>
+                    <td style="color:var(--gray-400);">${escapeHtml(feeNoteInput || '—')}</td>
+                    <td><span class="badge-status bad" style="font-size:0.75rem;">${escapeHtml(errorReason)}</span></td>
                 </tr>
             `);
         }
@@ -12640,7 +12753,12 @@ async function submitPricelistCsvItems() {
     const id = activePricelistId;
     if (!id || plCsvParsedRows.length === 0) return;
 
-    const items = plCsvParsedRows.map(r => ({ product_id: r.product_id, harga: r.harga }));
+    const items = plCsvParsedRows.map(r => ({
+        product_id: r.product_id,
+        harga: r.harga,
+        fee: r.fee ?? 0,
+        fee_note: r.fee_note ?? null
+    }));
 
     try {
         const res = await fetch(`/api/pricelists/${id}/items`, {
@@ -12681,9 +12799,9 @@ async function applyPricelistBulkPercent() {
     const id = activePricelistId;
     if (!id || !pricelistDetailData?.items?.length) return;
 
-    if (validBadge) validBadge.textContent = `${validCount} baris valid (${plCsvParsedRows.length} produk unik)`;
-    if (invalidBadge) invalidBadge.textContent = `${invalidCount} baris error`;
-
+    const target = document.getElementById('bulk-percent-target')?.value || 'all';
+    const pct = parseFloat(document.getElementById('bulk-percent-value')?.value || '0');
+    const round = parseInt(document.getElementById('bulk-percent-round')?.value || '1', 10) || 1;
 
     if (isNaN(pct) || pct <= 0) {
         showToast('Masukkan persentase yang valid (> 0)', 'warning');

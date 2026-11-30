@@ -2914,35 +2914,76 @@ app.delete('/api/customers/:id', authenticateToken, authorizeRoles('admin', 'kas
  * 4.1 Helper: Sumber kebenaran harga efektif penjualan per customer
  */
 async function getEffectivePrices(customerId, productIds = null) {
-  let query = `
-    SELECT 
-      p.id AS product_id,
-      p.sku,
-      p.name AS product_name,
-      p.sell_price AS harga_master,
-      p.cost_price AS hpp,
-      pi.harga AS harga_pricelist,
-      COALESCE(pi.harga, p.sell_price) AS harga_efektif,
-      CASE WHEN pi.harga IS NOT NULL THEN 'pricelist' ELSE 'master' END AS sumber_harga,
-      pl.id AS pricelist_id,
-      pl.kode AS pricelist_kode,
-      pl.nama AS pricelist_nama
-    FROM products p
-    LEFT JOIN customers c ON c.id = ?
-    LEFT JOIN pricelists pl ON pl.id = c.pricelist_id AND pl.is_active = 1
-    LEFT JOIN pricelist_items pi ON pi.pricelist_id = pl.id AND pi.product_id = p.id
-  `;
+  // Query dengan fee — jika kolom belum ada, fallback ke 0
+  const buildQuery = (withFee) => {
+    let q = `
+      SELECT 
+        p.id AS product_id,
+        p.sku,
+        p.name AS product_name,
+        p.sell_price AS harga_master,
+        p.cost_price AS hpp,
+        pi.harga AS harga_pricelist,
+        ${withFee ? 'COALESCE(pi.fee, 0) AS fee_pricelist, pi.fee_note AS fee_note_pricelist,' : '0 AS fee_pricelist, NULL AS fee_note_pricelist,'}
+        COALESCE(pi.harga, p.sell_price) AS harga_efektif,
+        CASE WHEN pi.harga IS NOT NULL THEN 'pricelist' ELSE 'master' END AS sumber_harga,
+        pl.id AS pricelist_id,
+        pl.kode AS pricelist_kode,
+        pl.nama AS pricelist_nama
+      FROM products p
+      LEFT JOIN customers c ON c.id = ?
+      LEFT JOIN pricelists pl ON pl.id = c.pricelist_id AND pl.is_active = 1
+      LEFT JOIN pricelist_items pi ON pi.pricelist_id = pl.id AND pi.product_id = p.id
+    `;
+    return q;
+  };
+
   const params = [customerId || null];
 
+  let suffix = '';
   if (Array.isArray(productIds) && productIds.length > 0) {
     const placeholders = productIds.map(() => '?').join(',');
-    query += ` WHERE p.id IN (${placeholders})`;
+    suffix = ` WHERE p.id IN (${placeholders})`;
     params.push(...productIds);
   }
+  suffix += ` ORDER BY p.name ASC`;
 
-  query += ` ORDER BY p.name ASC`;
-  const result = await pool.query(query, params);
+  let result;
+  try {
+    result = await pool.query(buildQuery(true) + suffix, params);
+  } catch (err) {
+    console.warn('[getEffectivePrices] fee column not ready, using fallback:', err.message);
+    result = await pool.query(buildQuery(false) + suffix, params);
+  }
   return result.rows;
+}
+
+/**
+ * Helper: Ambil map { [product_id]: { fee, fee_note } } dari Special Price aktif milik customer.
+ */
+async function getCustomerPricelistFeeMap(clientOrPool, customerId) {
+  const map = {};
+  if (!customerId) return map;
+  let res;
+  try {
+    res = await clientOrPool.query(`
+      SELECT pi.product_id, COALESCE(pi.fee, 0) AS fee, pi.fee_note
+      FROM customers c
+      JOIN pricelists pl ON pl.id = c.pricelist_id AND pl.is_active = 1
+      JOIN pricelist_items pi ON pi.pricelist_id = pl.id
+      WHERE c.id = ? AND COALESCE(pi.fee, 0) > 0
+    `, [customerId]);
+  } catch (err) {
+    console.warn('[getCustomerPricelistFeeMap] fee column not ready, returning empty map:', err.message);
+    return map;
+  }
+  for (const row of res.rows) {
+    map[String(row.product_id)] = {
+      fee: parseFloat(row.fee || 0),
+      fee_note: row.fee_note || null
+    };
+  }
+  return map;
 }
 
 /**
@@ -3005,11 +3046,17 @@ app.get('/api/pricelists/effective-prices', authenticateToken, authorizeRoles('a
     const { customer_id } = req.query;
     const prices = await getEffectivePrices(customer_id);
 
-    // Sanitasi respons: sembunyikan HPP untuk role kasir dan gudang
+    // Sanitasi respons: sembunyikan HPP untuk role kasir dan gudang; sembunyikan fee untuk role selain admin & kasir
     const canSeeHpp = !isHppRestricted(req);
-    if (!canSeeHpp) {
+    const userRole = (req.user?.role || '').toLowerCase();
+    const canSeeFee = userRole === 'admin' || userRole === 'kasir';
+    if (!canSeeHpp || !canSeeFee) {
       prices.forEach(p => {
-        delete p.hpp;
+        if (!canSeeHpp) delete p.hpp;
+        if (!canSeeFee) {
+          delete p.fee_pricelist;
+          delete p.fee_note_pricelist;
+        }
       });
     }
 
@@ -3086,24 +3133,53 @@ app.get('/api/pricelists/:id', authenticateToken, authorizeRoles('admin', 'owner
     const custCountRes = await pool.query('SELECT COUNT(*) AS total_customers FROM customers WHERE pricelist_id = ?', [id]);
     const totalCustomers = Number(custCountRes.rows[0]?.total_customers || 0);
 
-    const itemsRes = await pool.query(`
-      SELECT 
-        pi.id,
-        pi.pricelist_id,
-        pi.product_id,
-        pi.harga,
-        p.sku,
-        p.brand,
-        p.name AS product_name,
-        p.sell_price AS harga_master,
-        p.cost_price AS hpp,
-        u.name AS unit
-      FROM pricelist_items pi
-      JOIN products p ON p.id = pi.product_id
-      LEFT JOIN product_units u ON p.unit_id = u.id
-      WHERE pi.pricelist_id = ?
-      ORDER BY p.name ASC
-    `, [id]);
+    // Query defensif: coba ambil fee & fee_note, fallback ke 0/null jika kolom belum ada
+    let itemsRes;
+    try {
+      itemsRes = await pool.query(`
+        SELECT 
+          pi.id,
+          pi.pricelist_id,
+          pi.product_id,
+          pi.harga,
+          COALESCE(pi.fee, 0) AS fee,
+          pi.fee_note,
+          p.sku,
+          p.brand,
+          p.name AS product_name,
+          p.sell_price AS harga_master,
+          p.cost_price AS hpp,
+          u.name AS unit
+        FROM pricelist_items pi
+        JOIN products p ON p.id = pi.product_id
+        LEFT JOIN product_units u ON p.unit_id = u.id
+        WHERE pi.pricelist_id = ?
+        ORDER BY p.name ASC
+      `, [id]);
+    } catch (qErr) {
+      // Fallback jika kolom fee/fee_note belum ada (migration belum dijalankan / server belum restart)
+      console.warn('[Pricelist Detail] fee column not ready, using fallback query:', qErr.message);
+      itemsRes = await pool.query(`
+        SELECT 
+          pi.id,
+          pi.pricelist_id,
+          pi.product_id,
+          pi.harga,
+          0 AS fee,
+          NULL AS fee_note,
+          p.sku,
+          p.brand,
+          p.name AS product_name,
+          p.sell_price AS harga_master,
+          p.cost_price AS hpp,
+          u.name AS unit
+        FROM pricelist_items pi
+        JOIN products p ON p.id = pi.product_id
+        LEFT JOIN product_units u ON p.unit_id = u.id
+        WHERE pi.pricelist_id = ?
+        ORDER BY p.name ASC
+      `, [id]);
+    }
 
     // Sanitasi respons berbasis role: sembunyikan HPP untuk kasir dan gudang
     const canSeeHpp = !isHppRestricted(req);
@@ -3227,8 +3303,8 @@ app.post('/api/pricelists/:id/duplicate', authenticateToken, authorizeRoles('adm
       const newId = insPl.insertId;
 
       await client.query(`
-        INSERT INTO pricelist_items (pricelist_id, product_id, harga)
-        SELECT ?, product_id, harga FROM pricelist_items WHERE pricelist_id = ?
+        INSERT INTO pricelist_items (pricelist_id, product_id, harga, fee, fee_note)
+        SELECT ?, product_id, harga, fee, fee_note FROM pricelist_items WHERE pricelist_id = ?
       `, [newId, id]);
 
       await client.query('COMMIT');
@@ -3263,7 +3339,7 @@ app.put('/api/pricelists/:id/items', authenticateToken, authorizeRoles('admin', 
       return res.status(404).json({ error: 'Pricelist tidak ditemukan' });
     }
 
-    // Validasi harga > 0 dan deduplikasi (ambil nilai terakhir jika produk sama) (Spec 4.3 & R5)
+    // Validasi harga > 0 dan fee >= 0, serta deduplikasi (ambil nilai terakhir jika produk sama) (Spec 4.3 & R5)
     const dedupedMap = new Map();
     for (const it of items) {
       if (!it.product_id) continue;
@@ -3271,7 +3347,30 @@ app.put('/api/pricelists/:id/items', authenticateToken, authorizeRoles('admin', 
       if (isNaN(hargaNum) || hargaNum <= 0) {
         return res.status(400).json({ error: `Harga untuk produk '${it.product_id}' harus berupa angka lebih besar dari 0` });
       }
-      dedupedMap.set(String(it.product_id), hargaNum);
+      const hasFee = it.fee !== undefined;
+      let feeNum = 0;
+      if (hasFee) {
+        if (it.fee === '' || it.fee === null) {
+          feeNum = 0;
+        } else {
+          feeNum = parseFloat(it.fee);
+          if (!Number.isFinite(feeNum) || feeNum < 0) {
+            return res.status(400).json({ error: `Fee untuk produk '${it.product_id}' tidak boleh negatif` });
+          }
+        }
+      }
+      const hasFeeNote = it.fee_note !== undefined;
+      const feeNoteVal = hasFeeNote && it.fee_note !== null
+        ? (String(it.fee_note).trim().slice(0, 255) || null)
+        : null;
+
+      dedupedMap.set(String(it.product_id), {
+        harga: hargaNum,
+        hasFee,
+        fee: feeNum,
+        hasFeeNote,
+        fee_note: feeNoteVal
+      });
     }
 
     if (dedupedMap.size === 0) {
@@ -3292,12 +3391,23 @@ app.put('/api/pricelists/:id/items', authenticateToken, authorizeRoles('admin', 
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      for (const [prodId, hargaVal] of dedupedMap.entries()) {
+      for (const [prodId, itemVal] of dedupedMap.entries()) {
         await client.query(`
-          INSERT INTO pricelist_items (pricelist_id, product_id, harga)
-          VALUES (?, ?, ?)
-          ON DUPLICATE KEY UPDATE harga = VALUES(harga)
-        `, [id, prodId, hargaVal]);
+          INSERT INTO pricelist_items (pricelist_id, product_id, harga, fee, fee_note)
+          VALUES (?, ?, ?, ?, ?)
+          ON DUPLICATE KEY UPDATE
+            harga = VALUES(harga),
+            fee = IF(? = 1, VALUES(fee), fee),
+            fee_note = IF(? = 1, VALUES(fee_note), fee_note)
+        `, [
+          id,
+          prodId,
+          itemVal.harga,
+          itemVal.fee,
+          itemVal.fee_note,
+          itemVal.hasFee ? 1 : 0,
+          itemVal.hasFeeNote ? 1 : 0
+        ]);
       }
       await client.query('COMMIT');
       res.json({
@@ -3852,6 +3962,9 @@ app.post('/api/invoices', authenticateToken, authorizeRoles('admin', 'kasir'), a
 
     // Reduce stock & insert items with HPP snapshot
     if (items && Array.isArray(items)) {
+      const pricelistFeeMap = req.user.role === 'admin'
+        ? {}
+        : await getCustomerPricelistFeeMap(client, customer_id);
       for (const item of items) {
         const prodId = item.id || item.product_id;
         const itemQty = parseFloat(item.quantity ?? item.qty ?? 0);
@@ -3862,9 +3975,14 @@ app.post('/api/invoices', authenticateToken, authorizeRoles('admin', 'kasir'), a
         const nextStock = curStock - itemQty;
 
         await client.query(updateStockQuery, [itemQty, prodId]);
-        // Also insert to invoice_items — include customer_fee/fee_notes (admin only)
-        const itemFee = req.user.role === 'admin' ? (parseFloat(item.customer_fee) || 0) : 0;
-        const itemFeeNotes = req.user.role === 'admin' ? (item.fee_notes || null) : null;
+        // Also insert to invoice_items — admin uses submitted fee; non-admin snapshots Special Price fee from DB
+        const plFee = pricelistFeeMap[String(prodId)];
+        const itemFee = req.user.role === 'admin'
+          ? (parseFloat(item.customer_fee) || 0)
+          : (plFee ? plFee.fee : 0);
+        const itemFeeNotes = req.user.role === 'admin'
+          ? (item.fee_notes || null)
+          : (plFee ? plFee.fee_note : null);
         if (itemFee < 0) throw new Error('customer_fee tidak boleh negatif');
 
         // Snapshot HPP (cost_price) saat invoice dibuat
@@ -5380,6 +5498,10 @@ app.post('/api/invoices/:id/payments/:paymentId/void', authenticateToken, author
     await addColIfMissing('customers', 'nib', 'VARCHAR(30) NULL');
     await addColIfMissing('customers', 'email', 'VARCHAR(255) NULL');
     await addColIfMissing('customers', 'no_hp_2', 'VARCHAR(30) NULL');
+
+    // Auto-migrasi kolom fee di pricelist_items
+    await addColIfMissing('pricelist_items', 'fee', 'DECIMAL(20,4) NOT NULL DEFAULT 0');
+    await addColIfMissing('pricelist_items', 'fee_note', 'VARCHAR(255) NULL');
 
     // Auto-migrasi tabel pembayaran cicilan invoice & counter
     await ensureTableSafe('payment_counters', `
@@ -8856,7 +8978,7 @@ app.put('/api/invoices/:id', authenticateToken, authorizeRoles('admin', 'kasir',
     // 4. Stock adjustment via DELTA (Hanya untuk invoice yang bukan import outstanding)
     if (!currentInv.is_outstanding_import) {
       const oldItemsRes = await client.query(
-        'SELECT product_id, quantity, cost_price_snapshot, hpp_satuan, hpp_estimasi FROM invoice_items WHERE invoice_id = ? ORDER BY id ASC FOR UPDATE',
+        'SELECT product_id, quantity, cost_price_snapshot, hpp_satuan, hpp_estimasi, customer_fee, fee_notes FROM invoice_items WHERE invoice_id = ? ORDER BY id ASC FOR UPDATE',
         [invId]
       );
       const oldQtyMap = {};
@@ -8872,7 +8994,9 @@ app.put('/api/invoices/:id', authenticateToken, authorizeRoles('admin', 'kasir',
         oldSnapshotQueues[key].push({
           cost_price_snapshot: parseFloat(row.cost_price_snapshot || 0),
           hpp_satuan: Math.round(existingHppSatuan * 100) / 100,
-          hpp_estimasi: Number(row.hpp_estimasi || 0)
+          hpp_estimasi: Number(row.hpp_estimasi || 0),
+          customer_fee: parseFloat(row.customer_fee || 0),
+          fee_notes: row.fee_notes || null
         });
       }
 
@@ -8976,15 +9100,20 @@ app.put('/api/invoices/:id', authenticateToken, authorizeRoles('admin', 'kasir',
           const prodId = item.product_id || item.id;
           const qty = parseFloat(item.quantity || item.qty || 0);
           const price = parseFloat(item.price || item.sell_price || 0);
-          const itemFee = req.user.role === 'admin' ? (parseFloat(item.customer_fee) || 0) : 0;
-          const itemFeeNotes = req.user.role === 'admin' ? (item.fee_notes || null) : null;
-          if (itemFee < 0) throw new Error('customer_fee tidak boleh negatif');
 
-          // Item lama mempertahankan hpp_satuan & hpp_estimasi asalnya; item baru ambil HPP produk saat ini
+          // Item lama mempertahankan hpp_satuan, hpp_estimasi, & fee asalnya; item baru ambil HPP produk saat ini
           const qKey = String(prodId || '');
           const preserved = (oldSnapshotQueues[qKey] && oldSnapshotQueues[qKey].length > 0)
             ? oldSnapshotQueues[qKey].shift()
             : null;
+
+          const itemFee = req.user.role === 'admin'
+            ? (parseFloat(item.customer_fee) || 0)
+            : (preserved ? preserved.customer_fee : 0);
+          const itemFeeNotes = req.user.role === 'admin'
+            ? (item.fee_notes || null)
+            : (preserved ? preserved.fee_notes : null);
+          if (itemFee < 0) throw new Error('customer_fee tidak boleh negatif');
 
           let costSnapshot = 0;
           let hppSatuan = 0;
@@ -9845,6 +9974,9 @@ app.post('/api/proformas', authenticateToken, authorizeRoles('admin', 'kasir'), 
     const proformaPk = Number(pkRes.rows[0].pk);
 
     // Insert items — snapshot product name and unit
+    const proformaPricelistFeeMap = req.user.role === 'admin'
+      ? {}
+      : await getCustomerPricelistFeeMap(client, customer_id);
     for (const item of items) {
       const prodId = item.id || item.product_id;
       const qty = parseFloat(item.quantity || item.qty || 0);
@@ -9863,9 +9995,14 @@ app.post('/api/proformas', authenticateToken, authorizeRoles('admin', 'kasir'), 
       const unitNameSnap = prodRow.unit_name || '-';
       const costSnap = parseFloat(prodRow.cost_price || 0);
 
-      // Fee: only admin can set fee
-      const itemFee = req.user.role === 'admin' ? (parseFloat(item.customer_fee) || 0) : 0;
-      const itemFeeNotes = req.user.role === 'admin' ? (item.fee_notes || null) : null;
+      // Fee: admin uses submitted fee; non-admin snapshots Special Price fee from DB
+      const plFee = proformaPricelistFeeMap[String(prodId)];
+      const itemFee = req.user.role === 'admin'
+        ? (parseFloat(item.customer_fee) || 0)
+        : (plFee ? plFee.fee : 0);
+      const itemFeeNotes = req.user.role === 'admin'
+        ? (item.fee_notes || null)
+        : (plFee ? plFee.fee_note : null);
 
       await client.query(
         `INSERT INTO proforma_items (proforma_pk, product_id, product_name_snapshot, unit_name_snapshot,
@@ -10193,6 +10330,9 @@ app.put('/api/proformas/:pk', authenticateToken, authorizeRoles('admin', 'kasir'
 
     let subtotal = 0;
     const finalItems = [];
+    const editPfPricelistFeeMap = req.user.role === 'admin'
+      ? {}
+      : await getCustomerPricelistFeeMap(client, currentPf.customer_id);
 
     for (const it of items) {
       const pid = it.id || it.product_id;
@@ -10214,14 +10354,15 @@ app.put('/api/proformas/:pk', authenticateToken, authorizeRoles('admin', 'kasir'
         custFee = parseFloat(it.customer_fee !== undefined ? it.customer_fee : it.fee) || 0;
         fNotes = (it.fee_notes !== undefined ? it.fee_notes : it.feeNotes) || null;
       } else {
-        // Non-admin: jika item sudah ada sebelumnya, pertahankan fee & notes!
+        // Non-admin: pertahankan fee item lama; jika item baru ditambahkan, ambil snapshot dari Special Price
         if (oldFee) {
           custFee = oldFee.customer_fee;
           fNotes = oldFee.fee_notes;
           costSnap = oldFee.cost_price_snapshot;
         } else {
-          custFee = 0;
-          fNotes = null;
+          const plFee = editPfPricelistFeeMap[String(pid)];
+          custFee = plFee ? plFee.fee : 0;
+          fNotes = plFee ? plFee.fee_note : null;
         }
       }
 
@@ -10473,13 +10614,14 @@ app.post('/api/proformas/:pk/convert', authenticateToken, authorizeRoles('admin'
     // Determine payment type (use proforma's unless overridden)
     const finalPaymentTypeId = overridePaymentTypeId || pf.payment_type_id;
 
-    // --- Build items for invoice creation (use SNAPSHOT prices) ---
+    // --- Build items for invoice creation (use SNAPSHOT prices & DB-snapshotted fee) ---
+    // Fee sudah di-snapshot saat proforma dibuat; salin langsung ke invoice tanpa filter role
     const invoiceItems = pfItems.map(item => ({
       id: item.product_id,
       quantity: parseFloat(item.quantity),
       price: parseFloat(item.price),        // snapshot price
-      customer_fee: req.user.role === 'admin' ? parseFloat(item.customer_fee || 0) : 0,
-      fee_notes: req.user.role === 'admin' ? (item.fee_notes || null) : null
+      customer_fee: parseFloat(item.customer_fee || 0),
+      fee_notes: item.fee_notes || null
     }));
 
     // --- Reuse exact same calculation as invoice creation ---

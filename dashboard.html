@@ -2058,6 +2058,7 @@
                                         <th style="text-align: right;">Harga Master</th>
                                         <th style="text-align: right;" id="th-pl-hpp">HPP</th>
                                         <th style="text-align: right; width: 170px;">Harga Special Price (Rp)</th>
+                                        <th style="text-align: right; width: 175px;">Fee (Rp)</th>
                                         <th style="text-align: right;">Selisih (Rp & %)</th>
                                         <th style="text-align: center;" id="th-pl-status-hpp">Status HPP</th>
                                         <th style="text-align: center; width: 60px;">Aksi</th>
@@ -5086,7 +5087,7 @@
                 <div
                     style="margin-bottom: 1rem; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem;">
                     <span style="font-size: 0.85rem; color: var(--gray-600);">
-                        Format kolom CSV: <strong>kode_produk,harga</strong> (atau SKU,harga)
+                        Format kolom CSV: <strong>kode_produk,harga,fee,catatan_fee</strong> (kolom fee &amp; catatan_fee opsional)
                     </span>
                     <button class="btn-toolbar secondary" onclick="downloadPricelistCsvTemplate()"
                         style="padding: 0.3rem 0.6rem; font-size: 0.75rem;">
@@ -5137,6 +5138,8 @@
                                     <th>Kode / Input</th>
                                     <th>Produk Ditemukan</th>
                                     <th style="text-align: right;">Harga Baru (Rp)</th>
+                                    <th style="text-align: right;">Fee (Rp)</th>
+                                    <th>Catatan Fee</th>
                                     <th>Status / Alasan Error</th>
                                 </tr>
                             </thead>

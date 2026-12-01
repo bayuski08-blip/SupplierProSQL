@@ -3464,6 +3464,89 @@ textarea.form-input {
     text-align: center;
 }
 
+/* Searchable Special Price combobox in Tambah/Edit Pelanggan modals */
+.customer-pricelist-combobox-input {
+    text-overflow: ellipsis;
+    overflow: hidden;
+    white-space: nowrap;
+}
+.customer-pricelist-combobox-input.has-clear {
+    padding-right: 2.15rem;
+}
+.combobox-clear {
+    position: absolute;
+    right: 6px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 26px;
+    height: 26px;
+    border: none;
+    background: transparent;
+    color: var(--gray-400);
+    font-size: 1.05rem;
+    line-height: 1;
+    cursor: pointer;
+    border-radius: 4px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    z-index: 2;
+}
+.combobox-clear:hover {
+    color: var(--gray-700);
+    background: var(--gray-100);
+}
+.customer-pricelist-dropdown {
+    max-height: 240px;
+    -webkit-overflow-scrolling: touch;
+    box-sizing: border-box;
+    margin-top: 0;
+}
+.customer-pricelist-dropdown .combobox-item {
+    justify-content: flex-start;
+    gap: 0.5rem;
+    min-width: 0;
+    padding: 0.55rem 0.85rem;
+    font-size: 0.86rem;
+    color: var(--gray-800);
+}
+.customer-pricelist-dropdown .combobox-item.selected {
+    background: var(--blue-50, #eff6ff);
+    color: var(--blue-700, #1d4ed8);
+    font-weight: 600;
+}
+.customer-pricelist-dropdown .combobox-item.combobox-opt-default {
+    border-bottom: 1px solid var(--gray-200);
+    font-weight: 500;
+}
+.customer-pricelist-dropdown .combobox-item-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.customer-pricelist-dropdown .combobox-item.combobox-opt-default .combobox-item-text {
+    white-space: normal;
+    line-height: 1.35;
+}
+@media (max-width: 768px) {
+    .customer-pricelist-combobox-input.has-clear {
+        padding-right: 2.5rem;
+    }
+    .combobox-clear {
+        width: 36px;
+        height: 36px;
+        right: 2px;
+        font-size: 1.2rem;
+    }
+    .customer-pricelist-dropdown .combobox-item {
+        min-height: 42px;
+        padding: 0.65rem 0.85rem;
+    }
+}
+
 
 
 

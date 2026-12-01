@@ -2843,12 +2843,22 @@
                         </select>
                     </div>
                     <div class="form-group">
-                        <label>Special Price Khusus <span
+                        <label for="add-customer-pricelist-input">Special Price Khusus <span
                                 style="color:var(--gray-400);font-size:0.75rem;">(opsional)</span></label>
-                        <select id="add-customer-pricelist" class="form-input">
-                            <option value="">Harga Master (tanpa special price)</option>
-                            <!-- Populated by JS -->
-                        </select>
+                        <div id="add-customer-pricelist-container" class="combobox-container">
+                            <input type="text" id="add-customer-pricelist-input"
+                                class="form-input combobox-input customer-pricelist-combobox-input"
+                                placeholder="Cari special price..." autocomplete="off"
+                                role="combobox" aria-autocomplete="list" aria-expanded="false"
+                                aria-controls="add-customer-pricelist-dropdown" aria-haspopup="listbox">
+                            <button type="button" id="add-customer-pricelist-clear"
+                                class="combobox-clear" title="Hapus teks pencarian"
+                                aria-label="Hapus teks pencarian" style="display:none;">&times;</button>
+                            <input type="hidden" id="add-customer-pricelist" value="">
+                            <div id="add-customer-pricelist-dropdown"
+                                class="combobox-dropdown customer-pricelist-dropdown"
+                                role="listbox" aria-label="Daftar Special Price"></div>
+                        </div>
                     </div>
                 </div>
                 <div class="form-row">
@@ -2959,12 +2969,22 @@
                         </select>
                     </div>
                     <div class="form-group">
-                        <label>Special Price Khusus <span
+                        <label for="edit-customer-pricelist-input">Special Price Khusus <span
                                 style="color:var(--gray-400);font-size:0.75rem;">(opsional)</span></label>
-                        <select id="edit-customer-pricelist" class="form-input">
-                            <option value="">Harga Master (tanpa special price)</option>
-                            <!-- Populated by JS -->
-                        </select>
+                        <div id="edit-customer-pricelist-container" class="combobox-container">
+                            <input type="text" id="edit-customer-pricelist-input"
+                                class="form-input combobox-input customer-pricelist-combobox-input"
+                                placeholder="Cari special price..." autocomplete="off"
+                                role="combobox" aria-autocomplete="list" aria-expanded="false"
+                                aria-controls="edit-customer-pricelist-dropdown" aria-haspopup="listbox">
+                            <button type="button" id="edit-customer-pricelist-clear"
+                                class="combobox-clear" title="Hapus teks pencarian"
+                                aria-label="Hapus teks pencarian" style="display:none;">&times;</button>
+                            <input type="hidden" id="edit-customer-pricelist" value="">
+                            <div id="edit-customer-pricelist-dropdown"
+                                class="combobox-dropdown customer-pricelist-dropdown"
+                                role="listbox" aria-label="Daftar Special Price"></div>
+                        </div>
                     </div>
                 </div>
                 <div class="form-row">

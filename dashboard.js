@@ -415,82 +415,237 @@ class ComboboxSelect {
         this.input = typeof options.input === 'string' ? document.getElementById(options.input) : options.input;
         this.hidden = typeof options.hidden === 'string' ? document.getElementById(options.hidden) : options.hidden;
         this.dropdown = typeof options.dropdown === 'string' ? document.getElementById(options.dropdown) : options.dropdown;
+        this.clearBtn = options.clearBtn ? (typeof options.clearBtn === 'string' ? document.getElementById(options.clearBtn) : options.clearBtn) : null;
         this.placeholder = options.placeholder || 'Pilih...';
         this.emptyMessage = options.emptyMessage || 'Vendor tidak ditemukan';
-        this.maxItems = options.maxItems || 20;
+        this.maxItems = options.maxItems === undefined ? 20 : options.maxItems;
         this.onSelect = options.onSelect || null;
+        this.autoFallbackVendors = options.autoFallbackVendors !== false;
+        this.portal = Boolean(options.portal);
+        this.showAllOnFocus = Boolean(options.showAllOnFocus);
+        this.defaultOption = options.defaultOption || null;
+        this.renderMode = options.renderMode || 'split';
+        this._emptyDisplayText = '';
+        this._justFocused = false;
         this.items = [];
         this.filteredItems = [];
         this.highlightedIndex = -1;
         this.isOpen = false;
 
+        ComboboxSelect._instances.add(this);
         this.init();
+    }
+
+    static closeInside(modalId) {
+        const modalEl = document.getElementById(modalId);
+        if (!modalEl) return;
+        ComboboxSelect._instances.forEach(inst => {
+            if (inst.isOpen && inst.container && modalEl.contains(inst.container)) {
+                inst.close();
+            }
+        });
     }
 
     init() {
         if (!this.input || !this.dropdown) return;
 
-        this.input.addEventListener('focus', () => this.open());
-        this.input.addEventListener('click', () => this.open());
-        this.input.addEventListener('input', () => this.filter(this.input.value));
+        if (this.placeholder && !this.input.placeholder) {
+            this.input.placeholder = this.placeholder;
+        }
+
+        this.input.addEventListener('focus', () => {
+            if (this.showAllOnFocus) {
+                this._justFocused = true;
+                try { this.input.select(); } catch (_) {}
+                setTimeout(() => { this._justFocused = false; }, 200);
+            }
+            this.open(this.showAllOnFocus ? '' : undefined);
+        });
+        this.input.addEventListener('mouseup', (e) => {
+            if (this.showAllOnFocus && this._justFocused) {
+                e.preventDefault();
+                this._justFocused = false;
+            }
+        });
+        this.input.addEventListener('click', () => {
+            if (!this.isOpen) {
+                this.open(this.showAllOnFocus ? '' : undefined);
+            }
+        });
+        this.input.addEventListener('input', () => {
+            this._updateClearBtn();
+            this.isOpen = true;
+            this.filter(this.input.value);
+        });
         this.input.addEventListener('keydown', (e) => this.onKeyDown(e));
 
+        if (this.clearBtn) {
+            this.clearBtn.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                if (this.input) {
+                    this.input.value = '';
+                    this.input.focus();
+                }
+                this._updateClearBtn();
+                this.isOpen = true;
+                this.filter('');
+            });
+        }
+
         document.addEventListener('click', (e) => {
-            if (this.container && !this.container.contains(e.target)) {
+            if (!this.isOpen) return;
+            const inContainer = this.container && this.container.contains(e.target);
+            const inDropdown = this.dropdown && this.dropdown.contains(e.target);
+            if (!inContainer && !inDropdown) {
                 this.close();
             }
         });
+
+        if (this.portal) {
+            const onReposition = (e) => {
+                if (!this.isOpen) return;
+                if (e && e.type === 'scroll' && e.target && (e.target === this.dropdown || (this.dropdown.contains && this.dropdown.contains(e.target)))) {
+                    return;
+                }
+                this.updatePosition();
+            };
+            window.addEventListener('scroll', onReposition, true);
+            window.addEventListener('resize', onReposition);
+            if (window.visualViewport) {
+                window.visualViewport.addEventListener('resize', onReposition);
+                window.visualViewport.addEventListener('scroll', onReposition);
+            }
+        }
+    }
+
+    _updateClearBtn() {
+        if (!this.clearBtn || !this.input) return;
+        const hasText = this.input.value.length > 0;
+        this.clearBtn.style.display = hasText ? 'flex' : 'none';
+        this.input.classList.toggle('has-clear', hasText);
     }
 
     setData(items) {
         this.items = items || [];
         if (this.isOpen) {
-            this.filter(this.input.value);
+            this.filter(this.showAllOnFocus ? '' : this.input.value);
         }
     }
 
-    open() {
-        if (this.items.length === 0 && Array.isArray(VENDORS) && VENDORS.length > 0) {
+    open(overrideQuery) {
+        if (this.autoFallbackVendors && this.items.length === 0 && typeof VENDORS !== 'undefined' && Array.isArray(VENDORS) && VENDORS.length > 0) {
             this.setData(VENDORS.map(v => ({ id: v.id, label: v.name, code: v.idNumber || '' })));
         }
         this.isOpen = true;
-        this.filter(this.input ? this.input.value : '');
+        const query = overrideQuery !== undefined ? overrideQuery : (this.input ? this.input.value : '');
+        this.filter(query);
     }
 
-    close() {
+    close(restoreText = true) {
         this.isOpen = false;
         if (this.dropdown) {
             this.dropdown.classList.remove('active', 'show');
             this.dropdown.style.display = 'none';
             this.dropdown.innerHTML = '';
         }
+        if (this.input) {
+            this.input.setAttribute('aria-expanded', 'false');
+            this.input.removeAttribute('aria-activedescendant');
+        }
         this.highlightedIndex = -1;
-        const currentVal = this.hidden ? this.hidden.value : '';
-        const selectedItem = this.items.find(i => String(i.id) === String(currentVal));
-        if (selectedItem) {
-            this.input.value = selectedItem.label;
-        } else if (!currentVal) {
-            this.input.value = '';
+        if (restoreText && this.input) {
+            const currentVal = this.hidden ? this.hidden.value : '';
+            const selectedItem = this.items.find(i => String(i.id) === String(currentVal));
+            if (selectedItem) {
+                this.input.value = selectedItem.displayText || selectedItem.label;
+            } else if (!currentVal) {
+                this.input.value = this._emptyDisplayText || '';
+            }
+            this._updateClearBtn();
         }
     }
 
     filter(query) {
         const q = (query || '').trim().toLowerCase();
-        if (!q) {
-            this.filteredItems = this.items.slice(0, this.maxItems);
-        } else {
-            this.filteredItems = this.items.filter(item => {
+        let results = [];
+        if (this.defaultOption) {
+            const defSearch = (this.defaultOption.searchText || this.defaultOption.label || '').toLowerCase();
+            if (!q || defSearch.includes(q)) {
+                results.push(this.defaultOption);
+            }
+        }
+        const matched = !q
+            ? this.items
+            : this.items.filter(item => {
                 const label = (item.label || '').toLowerCase();
                 const code = (item.code || '').toLowerCase();
-                return label.includes(q) || code.includes(q);
-            }).slice(0, this.maxItems);
+                const displayText = (item.displayText || '').toLowerCase();
+                return label.includes(q) || code.includes(q) || displayText.includes(q);
+            });
+        results = results.concat(matched);
+        if (Number.isFinite(this.maxItems) && this.maxItems > 0) {
+            results = results.slice(0, this.maxItems);
         }
+        this.filteredItems = results;
         this.highlightedIndex = -1;
         this.renderDropdown();
     }
 
+    updatePosition() {
+        if (!this.portal || !this.input || !this.dropdown || !this.isOpen) return;
+        const inputRect = this.input.getBoundingClientRect();
+        const modalEl = this.container ? this.container.closest('.modal') : null;
+        const modalRect = modalEl ? modalEl.getBoundingClientRect() : null;
+        const overlayEl = this.container ? this.container.closest('.modal-overlay') : null;
+        const baseZ = overlayEl ? (parseInt(window.getComputedStyle(overlayEl).zIndex, 10) || 1050) : 1050;
+
+        const vv = window.visualViewport;
+        const vpTop = vv ? vv.offsetTop : 0;
+        const vpLeft = vv ? vv.offsetLeft : 0;
+        const vpWidth = vv ? vv.width : window.innerWidth;
+        const vpHeight = vv ? vv.height : window.innerHeight;
+
+        const boundLeft = modalRect ? Math.max(vpLeft + 8, modalRect.left + 12) : (vpLeft + 8);
+        const boundRight = modalRect ? Math.min(vpLeft + vpWidth - 8, modalRect.right - 12) : (vpLeft + vpWidth - 8);
+        const maxModalWidth = Math.max(180, boundRight - boundLeft);
+        const desiredWidth = Math.min(maxModalWidth, Math.max(inputRect.width, Math.min(340, maxModalWidth)));
+
+        let left = inputRect.left;
+        if (left + desiredWidth > boundRight) {
+            left = boundRight - desiredWidth;
+        }
+        if (left < boundLeft) {
+            left = boundLeft;
+        }
+
+        const spaceBelow = (vpTop + vpHeight) - inputRect.bottom - 8;
+        const spaceAbove = inputRect.top - vpTop - 8;
+        const openBelow = spaceBelow >= 140 || spaceBelow >= spaceAbove;
+        const maxHeight = Math.min(240, Math.max(100, openBelow ? spaceBelow : spaceAbove));
+
+        this.dropdown.style.position = 'fixed';
+        this.dropdown.style.left = `${Math.round(left)}px`;
+        this.dropdown.style.right = 'auto';
+        this.dropdown.style.width = `${Math.round(desiredWidth)}px`;
+        this.dropdown.style.maxHeight = `${Math.round(maxHeight)}px`;
+        this.dropdown.style.zIndex = String(baseZ + 50);
+
+        if (openBelow) {
+            this.dropdown.style.top = `${Math.round(inputRect.bottom + 4)}px`;
+            this.dropdown.style.bottom = 'auto';
+        } else {
+            const actualHeight = Math.min(maxHeight, this.dropdown.scrollHeight || maxHeight);
+            this.dropdown.style.top = `${Math.round(Math.max(vpTop + 8, inputRect.top - 4 - actualHeight))}px`;
+            this.dropdown.style.bottom = 'auto';
+        }
+    }
+
     renderDropdown() {
         if (!this.dropdown) return;
+        if (this.portal && this.dropdown.parentNode !== document.body) {
+            document.body.appendChild(this.dropdown);
+        }
         this.dropdown.innerHTML = '';
 
         if (this.filteredItems.length === 0) {
@@ -499,16 +654,39 @@ class ComboboxSelect {
             emptyEl.textContent = this.emptyMessage;
             this.dropdown.appendChild(emptyEl);
         } else {
+            const curVal = this.hidden ? String(this.hidden.value) : '';
             this.filteredItems.forEach((item, index) => {
                 const div = document.createElement('div');
-                div.className = 'combobox-item' + (String(item.id) === String(this.hidden?.value) ? ' selected' : '');
+                const isSelected = String(item.id) === curVal;
+                div.className = 'combobox-item'
+                    + (item.isDefault ? ' combobox-opt-default' : '')
+                    + (isSelected ? ' selected' : '');
                 div.dataset.index = index;
+                if (this.input?.id) {
+                    div.id = `${this.input.id}-opt-${index}`;
+                }
+                div.setAttribute('role', 'option');
+                div.setAttribute('aria-selected', isSelected ? 'true' : 'false');
 
-                let codeHtml = item.code ? `<span class="code">${item.code}</span>` : '';
-                div.innerHTML = `
-                    <span class="label">${item.label}</span>
-                    ${codeHtml}
-                `;
+                if (this.renderMode === 'inline') {
+                    const span = document.createElement('span');
+                    span.className = 'combobox-item-text';
+                    const text = item.displayText || item.label || '';
+                    span.textContent = text;
+                    div.title = text;
+                    div.appendChild(span);
+                } else {
+                    const labelSpan = document.createElement('span');
+                    labelSpan.className = 'label';
+                    labelSpan.textContent = item.label || '';
+                    div.appendChild(labelSpan);
+                    if (item.code) {
+                        const codeSpan = document.createElement('span');
+                        codeSpan.className = 'code';
+                        codeSpan.textContent = item.code;
+                        div.appendChild(codeSpan);
+                    }
+                }
 
                 div.addEventListener('mousedown', (e) => {
                     e.preventDefault();
@@ -524,6 +702,13 @@ class ComboboxSelect {
 
         this.dropdown.classList.add('active', 'show');
         this.dropdown.style.display = 'block';
+        if (this.input) {
+            this.input.setAttribute('aria-expanded', 'true');
+            this.input.removeAttribute('aria-activedescendant');
+        }
+        if (this.portal) {
+            this.updatePosition();
+        }
     }
 
     highlightIndex(index) {
@@ -532,42 +717,63 @@ class ComboboxSelect {
         if (index >= 0 && index < items.length) {
             this.highlightedIndex = index;
             items[index].classList.add('highlighted');
-            items[index].scrollIntoView({ block: 'nearest' });
+            if (this.input && items[index].id) {
+                this.input.setAttribute('aria-activedescendant', items[index].id);
+            }
+            if (typeof items[index].scrollIntoView === 'function') {
+                items[index].scrollIntoView({ block: 'nearest' });
+            }
         } else {
             this.highlightedIndex = -1;
+            if (this.input) this.input.removeAttribute('aria-activedescendant');
         }
     }
 
     selectItem(item) {
         if (!item) return;
-        if (this.hidden) this.hidden.value = item.id;
-        if (this.input) this.input.value = item.label;
-        this.close();
+        const val = item.id !== undefined && item.id !== null ? String(item.id) : '';
+        if (item.isDefault) {
+            this._emptyDisplayText = item.displayText || item.label || '';
+        }
+        if (this.hidden) this.hidden.value = val;
+        if (this.input) this.input.value = item.displayText || item.label || '';
+        this._updateClearBtn();
+        this.close(false);
         if (typeof this.onSelect === 'function') {
             this.onSelect(item);
         }
     }
 
-    setValue(id) {
-        const found = this.items.find(i => String(i.id) === String(id));
+    setValue(id, emptyDisplayText = '') {
+        this._emptyDisplayText = emptyDisplayText;
+        const hasId = id !== undefined && id !== null && String(id).trim() !== '';
+        const found = hasId ? this.items.find(i => String(i.id) === String(id)) : null;
         if (found) {
-            if (this.hidden) this.hidden.value = found.id;
-            if (this.input) this.input.value = found.label;
+            if (this.hidden) this.hidden.value = String(found.id);
+            if (this.input) this.input.value = found.displayText || found.label;
         } else {
             if (this.hidden) this.hidden.value = '';
-            if (this.input) this.input.value = '';
+            if (this.input) this.input.value = emptyDisplayText;
         }
+        this._updateClearBtn();
     }
 
     reset() {
+        this._emptyDisplayText = '';
         if (this.hidden) this.hidden.value = '';
         if (this.input) this.input.value = '';
-        this.close();
+        this._updateClearBtn();
+        this.close(false);
     }
 
     onKeyDown(e) {
+        if (e.key === 'Tab') {
+            this.close();
+            return;
+        }
         if (!this.isOpen && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
-            this.open();
+            e.preventDefault();
+            this.open(this.showAllOnFocus ? '' : undefined);
             return;
         }
 
@@ -586,17 +792,24 @@ class ComboboxSelect {
                 this.highlightIndex(prev);
             }
         } else if (e.key === 'Enter') {
-            e.preventDefault();
-            if (this.highlightedIndex >= 0 && this.highlightedIndex < this.filteredItems.length) {
-                this.selectItem(this.filteredItems[this.highlightedIndex]);
-            } else if (this.filteredItems.length === 1) {
-                this.selectItem(this.filteredItems[0]);
+            if (this.isOpen) {
+                e.preventDefault();
+                if (this.highlightedIndex >= 0 && this.highlightedIndex < this.filteredItems.length) {
+                    this.selectItem(this.filteredItems[this.highlightedIndex]);
+                } else if (this.filteredItems.length === 1) {
+                    this.selectItem(this.filteredItems[0]);
+                }
             }
         } else if (e.key === 'Escape') {
-            this.close();
+            if (this.isOpen) {
+                e.preventDefault();
+                e.stopPropagation();
+                this.close();
+            }
         }
     }
 }
+ComboboxSelect._instances = new Set();
 
 function initAddPurchaseVendorCombobox() {
     if (!document.getElementById('add-purchase-vendor-container')) return;
@@ -988,6 +1201,9 @@ function openModal(id) {
 }
 
 function closeModal(id) {
+    if (typeof ComboboxSelect !== 'undefined' && ComboboxSelect.closeInside) {
+        ComboboxSelect.closeInside(id);
+    }
     const el = document.getElementById(id);
     if (el) {
         el.classList.remove('active');
@@ -5735,7 +5951,7 @@ function openEditCustomerModal(id) {
         'edit-customer-address', 'edit-customer-phone', 'edit-customer-limit',
         'edit-customer-no-hp-2', 'edit-customer-email', 'edit-customer-ktp',
         'edit-customer-npwp', 'edit-customer-npwp-name', 'edit-customer-npwp-address', 'edit-customer-nib',
-        'edit-customer-payment-type'
+        'edit-customer-pricelist-input', 'edit-customer-payment-type'
     ];
     _ecFieldIds.forEach(fid => {
         const el = document.getElementById(fid);
@@ -11661,11 +11877,70 @@ let pendingDeactivatePlPayload = null;
 let plCsvParsedRows = [];
 let addPlAvailableProducts = [];
 
-// ── Helper: populate pricelist dropdown in customer modals ─────────────────
+// ── Helper: populate pricelist searchable combobox in customer modals ─────────
+const _customerPricelistComboboxes = {};
+function _getOrInitCustomerPricelistCombobox(fieldId) {
+    if (_customerPricelistComboboxes[fieldId]) return _customerPricelistComboboxes[fieldId];
+    if (!document.getElementById(`${fieldId}-container`)) return null;
+    const cb = new ComboboxSelect({
+        container: `${fieldId}-container`,
+        input: `${fieldId}-input`,
+        hidden: fieldId,
+        dropdown: `${fieldId}-dropdown`,
+        clearBtn: `${fieldId}-clear`,
+        placeholder: 'Cari special price...',
+        emptyMessage: 'Special Price tidak ditemukan',
+        maxItems: 0,
+        autoFallbackVendors: false,
+        portal: true,
+        showAllOnFocus: true,
+        renderMode: 'inline',
+        defaultOption: {
+            id: '',
+            label: 'Harga Master (tanpa Special Price)',
+            displayText: 'Harga Master (tanpa Special Price)',
+            searchText: 'harga master tanpa special price',
+            isDefault: true
+        }
+    });
+    _customerPricelistComboboxes[fieldId] = cb;
+    return cb;
+}
+
 function populateCustomerPricelistDropdown(selectId, selectedId) {
+    const isEdit = selectId === 'edit-customer-pricelist';
+    const emptyDisplay = isEdit ? 'Harga Master (tanpa Special Price)' : '';
+    const activeLists = (PRICELISTS || []).filter(pl => pl.is_active);
+    const items = activeLists.map(pl => ({
+        id: pl.id,
+        label: pl.nama || '',
+        code: pl.kode || '',
+        displayText: pl.kode ? `${pl.nama} — ${pl.kode}` : `${pl.nama}`
+    }));
+
+    const cb = _getOrInitCustomerPricelistCombobox(selectId);
+    if (cb) {
+        cb.close(false);
+        cb.setData(items);
+        cb.setValue(selectedId, emptyDisplay);
+        if ((!PRICELISTS || PRICELISTS.length === 0) && typeof fetchPricelists === 'function') {
+            fetchPricelists().then(() => {
+                const refreshed = (PRICELISTS || []).filter(pl => pl.is_active).map(pl => ({
+                    id: pl.id,
+                    label: pl.nama || '',
+                    code: pl.kode || '',
+                    displayText: pl.kode ? `${pl.nama} — ${pl.kode}` : `${pl.nama}`
+                }));
+                cb.setData(refreshed);
+                if (selectedId) cb.setValue(selectedId, emptyDisplay);
+            }).catch(() => {});
+        }
+        return;
+    }
+
+    // Fallback jika elemen masih berupa <select>
     const el = document.getElementById(selectId);
     if (!el) return;
-    const activeLists = (PRICELISTS || []).filter(pl => pl.is_active);
     el.innerHTML = '<option value="">Harga Master (tanpa Special Price)</option>' +
         activeLists.map(pl =>
             `<option value="${pl.id}" ${String(pl.id) === String(selectedId) ? 'selected' : ''}>${pl.nama} (${pl.kode})</option>`

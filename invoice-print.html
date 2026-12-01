@@ -158,11 +158,21 @@
             font-size: 8pt;
             line-height: 1.25;
         }
-        /* Kolom lain: no-wrap */
-        .invoice-items-table td:not(:nth-child(2)) {
+        /* Kolom No. dan Satuan: no-wrap + ellipsis jika kepanjangan */
+        .invoice-items-table td:nth-child(1),
+        .invoice-items-table td:nth-child(3) {
             white-space: nowrap;
             overflow: hidden;
             text-overflow: ellipsis;
+        }
+        /* Sel angka (Qty, Harga, Total): tidak boleh pernah terpotong ellipsis */
+        .invoice-items-table td:nth-child(4),
+        .invoice-items-table td:nth-child(5),
+        .invoice-items-table td:nth-child(6) {
+            white-space: nowrap;
+            overflow: visible;
+            text-overflow: clip;
+            font-variant-numeric: tabular-nums;
         }
 
         /* Continuation indicator */
@@ -301,7 +311,17 @@
                 overflow-wrap: anywhere !important;
                 word-break: break-word !important;
             }
-            /* Kolom Harga (5) dan Total (6): rata kanan, tabular-nums, muat miliaran */
+            /* Kolom Qty (4): rata kanan, tabular-nums, padding-right 2mm, tanpa ellipsis */
+            .invoice-items-table th:nth-child(4),
+            .invoice-items-table td:nth-child(4) {
+                text-align: right !important;
+                padding-right: 2mm !important;
+                white-space: nowrap !important;
+                font-variant-numeric: tabular-nums !important;
+                overflow: visible !important;
+                text-overflow: clip !important;
+            }
+            /* Kolom Harga (5) dan Total (6): rata kanan, tabular-nums, muat miliaran, tanpa ellipsis */
             .invoice-items-table th:nth-child(5),
             .invoice-items-table td:nth-child(5),
             .invoice-items-table th:nth-child(6),
@@ -310,6 +330,8 @@
                 padding-right: 2.5mm !important;
                 white-space: nowrap !important;
                 font-variant-numeric: tabular-nums !important;
+                overflow: visible !important;
+                text-overflow: clip !important;
             }
             .invoice-items-table td:nth-child(5),
             .invoice-items-table td:nth-child(6) {
@@ -445,6 +467,15 @@
             overflow-wrap: anywhere !important;
             word-break: break-word !important;
         }
+        .print-measure-stage .invoice-items-table th:nth-child(4),
+        .print-measure-stage .invoice-items-table td:nth-child(4) {
+            text-align: right !important;
+            padding-right: 2mm !important;
+            white-space: nowrap !important;
+            font-variant-numeric: tabular-nums !important;
+            overflow: visible !important;
+            text-overflow: clip !important;
+        }
         .print-measure-stage .invoice-items-table th:nth-child(5),
         .print-measure-stage .invoice-items-table td:nth-child(5),
         .print-measure-stage .invoice-items-table th:nth-child(6),
@@ -453,6 +484,8 @@
             padding-right: 2.5mm !important;
             white-space: nowrap !important;
             font-variant-numeric: tabular-nums !important;
+            overflow: visible !important;
+            text-overflow: clip !important;
         }
         .print-measure-stage .invoice-items-table td:nth-child(5),
         .print-measure-stage .invoice-items-table td:nth-child(6) {

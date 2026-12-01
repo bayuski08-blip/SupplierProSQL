@@ -340,7 +340,7 @@ function paginateByMeasuredHeights(items, metrics) {
  */
 function measureAndPaginate({ items, firstHeaderHtml, infoRowHtml, contHeaderHtml, bottomHtml, bersambungHtml, rowsHtmlList, printVars }) {
     if (typeof document === 'undefined' || !document.body || typeof document.createElement !== 'function') {
-        return paginateItems(items, { C_SINGLE: 12, C_P1: 14, C_MID: 17, C_LAST: 14 });
+        return paginateItems(items, { C_SINGLE: 9, C_P1: 12, C_MID: 15, C_LAST: 12 });
     }
 
     const v = printVars || PRINT_DEFAULTS;
@@ -365,18 +365,18 @@ function measureAndPaginate({ items, firstHeaderHtml, infoRowHtml, contHeaderHtm
     probeTable.innerHTML = `
         <colgroup>
             <col style="width: 5%;">
-            <col style="width: 46%;">
+            <col style="width: 40%;">
             <col style="width: 9%;">
-            <col style="width: 6%;">
-            <col style="width: 15%;">
-            <col style="width: 19%;">
+            <col style="width: 10%;">
+            <col style="width: 16%;">
+            <col style="width: 20%;">
         </colgroup>
         <thead>
             <tr>
                 <th style="text-align: center;">No.</th>
                 <th style="text-align: left;">Produk</th>
                 <th style="text-align: center;">Satuan</th>
-                <th style="text-align: center;">Qty</th>
+                <th style="text-align: right;">Qty</th>
                 <th style="text-align: right;">Harga</th>
                 <th style="text-align: right;">Total</th>
             </tr>
@@ -657,7 +657,7 @@ function renderInvoice(data, ppnEnabled, isProforma = false, printVars = PRINT_D
             <td style="text-align: center;">${idx + 1}</td>
             <td style="text-align: left; white-space: normal; word-break: break-word; font-size: 8pt; line-height: 1.25;">${productName}</td>
             <td style="text-align: center;">${it.unit_name || '-'}</td>
-            <td style="text-align: center;">${(+it.quantity % 1 === 0) ? (+it.quantity).toFixed(0) : parseFloat(it.quantity).toString()}</td>
+            <td style="text-align: right;">${(+it.quantity % 1 === 0) ? (+it.quantity).toFixed(0) : parseFloat(it.quantity).toString()}</td>
             <td style="text-align: right;">${rp(it.price).replace('Rp', '').trim()}</td>
             <td style="text-align: right;">${rp(it.total).replace('Rp', '').trim()}</td>
         </tr>`;
@@ -697,7 +697,7 @@ function renderInvoice(data, ppnEnabled, isProforma = false, printVars = PRINT_D
                 <td style="text-align: center;">${rowNo}</td>
                 <td style="text-align: left; white-space: normal; word-break: break-word; font-size: 8pt; line-height: 1.25;">${productName}</td>
                 <td style="text-align: center;">${it.unit_name || '-'}</td>
-                <td style="text-align: center;">${(+it.quantity % 1 === 0) ? (+it.quantity).toFixed(0) : parseFloat(it.quantity).toString()}</td>
+                <td style="text-align: right;">${(+it.quantity % 1 === 0) ? (+it.quantity).toFixed(0) : parseFloat(it.quantity).toString()}</td>
                 <td style="text-align: right;">${rp(it.price).replace('Rp', '').trim()}</td>
                 <td style="text-align: right;">${rp(it.total).replace('Rp', '').trim()}</td>
             </tr>`;
@@ -728,18 +728,18 @@ function renderInvoice(data, ppnEnabled, isProforma = false, printVars = PRINT_D
                 <table class="invoice-items-table">
                     <colgroup>
                         <col style="width: 5%;">
-                        <col style="width: 46%;">
+                        <col style="width: 40%;">
                         <col style="width: 9%;">
-                        <col style="width: 6%;">
-                        <col style="width: 15%;">
-                        <col style="width: 19%;">
+                        <col style="width: 10%;">
+                        <col style="width: 16%;">
+                        <col style="width: 20%;">
                     </colgroup>
                     <thead>
                         <tr>
                             <th style="text-align: center;">No.</th>
                             <th style="text-align: left;">Produk</th>
                             <th style="text-align: center;">Satuan</th>
-                            <th style="text-align: center;">Qty</th>
+                            <th style="text-align: right;">Qty</th>
                             <th style="text-align: right;">Harga</th>
                             <th style="text-align: right;">Total</th>
                         </tr>

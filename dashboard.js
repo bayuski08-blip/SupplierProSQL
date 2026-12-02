@@ -1031,7 +1031,10 @@ function navigateTo(page) {
     // Update topbar
     const info = PAGE_TITLES[page] || { title: page, subtitle: '' };
     document.getElementById('topbar-title').textContent = info.title;
-    document.getElementById('topbar-subtitle').textContent = info.subtitle;
+    const effectiveSubtitle = (page === 'sales-report' && role === 'kasir')
+        ? 'Rekapitulasi penjualan per hari, bulan, atau invoice'
+        : info.subtitle;
+    document.getElementById('topbar-subtitle').textContent = effectiveSubtitle;
 
     currentPage = page;
 
@@ -2319,6 +2322,7 @@ function _renderInvoicesLocal_UNUSED(filter = '') {
         );
     }
 
+    const canPayLocal = (localStorage.getItem('role') || 'kasir').toLowerCase() !== 'kasir';
     tbody.innerHTML = filtered.map(inv => {
         const statusLower = (inv.status || '').toLowerCase();
         // Normalize status to single-word CSS class (e.g. 'Belum Bayar' → 'belum')
@@ -2342,7 +2346,7 @@ function _renderInvoicesLocal_UNUSED(filter = '') {
                 ${statusLower !== 'batal' ? `<button class="btn-toolbar secondary" style="padding: 0.25rem 0.5rem; font-size: 0.75rem; margin-right: 0.25rem; color: var(--rose-500);" title="Batalkan Invoice" onclick="cancelInvoice('${inv.id}')">
                     <i data-lucide="x-circle" style="width: 14px; height: 14px; margin: 0;"></i>
                 </button>` : ''}
-                ${statusLower !== 'lunas' && statusLower !== 'batal' ? `<button class="btn-toolbar primary" style="padding:0.25rem 0.5rem; font-size:0.75rem;" onclick="openPiutangPaymentModal('${inv.id}', ${inv.total - inv.paid})">Bayar</button>` : ''}
+                ${canPayLocal && statusLower !== 'lunas' && statusLower !== 'batal' ? `<button class="btn-toolbar primary" style="padding:0.25rem 0.5rem; font-size:0.75rem;" onclick="openPiutangPaymentModal('${inv.id}', ${inv.total - inv.paid})">Bayar</button>` : ''}
             </td>
         </tr>
     `}).join('');
@@ -7519,6 +7523,7 @@ async function fetchInvoices(page) {
         const role = (localStorage.getItem('role') || 'kasir').toLowerCase();
         const isAdminInv = role === 'admin';
         const canEdit = role === 'admin' || role === 'finance' || role === 'kasir';
+        const canPayInvoice = role !== 'kasir';
         document.querySelectorAll('.th-invoice-laba, .th-invoice-margin').forEach(el => {
             el.style.display = isAdminInv ? '' : 'none';
         });
@@ -7566,7 +7571,7 @@ async function fetchInvoices(page) {
                             ? `<button class="btn-toolbar secondary" style="padding:0.25rem 0.5rem; font-size:0.75rem; margin-right:0.25rem; color:var(--blue-700); border-color:var(--blue-300);" title="Cetak Proforma" onclick="printProformaDariInvoice(${INVOICE_PROFORMA_MAP[inv.id]})"><i data-lucide="file-text" style="width:13px;height:13px;margin:0;"></i></button>`
                             : `<button class="btn-toolbar secondary" style="padding:0.25rem 0.5rem; font-size:0.75rem; margin-right:0.25rem;" title="Buat Proforma" onclick="openBuatProformaDariInvoice('${inv.id}')"><i data-lucide="file-plus" style="width:13px;height:13px;margin:0;"></i></button>`
                     ) : ''}
-                        ${statusLower !== 'lunas' && statusLower !== 'batal' && statusLower !== 'cancel' ? `<button class="btn-toolbar primary" style="padding:0.25rem 0.5rem; font-size:0.75rem;" onclick="openPiutangPaymentModal('${inv.id}', ${sisa})">Bayar</button>` : ''}
+                        ${canPayInvoice && statusLower !== 'lunas' && statusLower !== 'batal' && statusLower !== 'cancel' ? `<button class="btn-toolbar primary" style="padding:0.25rem 0.5rem; font-size:0.75rem;" onclick="openPiutangPaymentModal('${inv.id}', ${sisa})">Bayar</button>` : ''}
                     </td>
                 </tr>`;
             }).join('');
@@ -15595,49 +15600,115 @@ async function fetchSalesReport(page = 1) {
         if (!ringRes.ok || !ringJson.success) throw new Error(ringJson.error || `HTTP ${ringRes.status}`);
         if (!listRes.ok || !listJson.success) throw new Error(listJson.error || `HTTP ${listRes.status}`);
 
-        const s = ringJson.data;
-        const d = listJson.data;
+        const s = ringJson.data || {};
+        const d = listJson.data || {};
+        const sampleRow = (Array.isArray(d.rows) && d.rows.length > 0) ? d.rows[0] : (d.totals || {});
+        const hasBersih = sampleRow.penjualan_bersih !== undefined || d.totals?.penjualan_bersih !== undefined;
+        const hasHpp = sampleRow.hpp !== undefined || d.totals?.hpp !== undefined;
+        const hasLaba = sampleRow.laba_kotor !== undefined || sampleRow.laba !== undefined || d.totals?.laba_kotor !== undefined;
+        const hasMargin = sampleRow.margin_pct !== undefined || d.totals?.margin_pct !== undefined;
 
         if (cardsEl) {
-            const marginStr = _srFormatMargin(s.margin_pct);
-            const labaNeg = s.laba_kotor < 0;
-            const avgDayTooltip = `Penjualan bersih (${rp(s.penjualan_bersih)}) ÷ ${s.hari_pembagi} hari dalam rentang (dibatasi s/d hari ini)`;
-            cardsEl.innerHTML = `
-                <div class="sr-summary-card" title="Kotor: ${rp(s.penjualan_kotor)} | Diskon: ${rp(s.diskon)} | Retur: ${rp(s.retur)}">
-                    <div class="sr-summary-label">Penjualan Bersih (DPP)</div>
-                    <div class="sr-summary-value">${rp(s.penjualan_bersih)}</div>
-                    <div class="sr-summary-sub" title="${avgDayTooltip}">Rata-rata/hari: ${rp(s.rata_penjualan_hari)} (${s.hari_pembagi} hr)</div>
-                </div>
-                <div class="sr-summary-card">
-                    <div class="sr-summary-label">HPP Terjual</div>
-                    <div class="sr-summary-value">${rp(s.hpp)}</div>
-                    <div class="sr-summary-sub">${s.hpp_retur_rusak > 0 ? 'Termasuk retur rusak: ' + rp(s.hpp_retur_rusak) : 'Snapshot saat penjualan'}</div>
-                </div>
-                <div class="sr-summary-card">
-                    <div class="sr-summary-label">Laba Kotor</div>
-                    <div class="sr-summary-value ${labaNeg ? 'sr-neg' : ''}" style="${labaNeg ? '' : 'color:var(--emerald-600);'}">${rp(s.laba_kotor)}</div>
-                    <div class="sr-summary-sub">Penjualan Bersih − HPP</div>
-                </div>
-                <div class="sr-summary-card">
-                    <div class="sr-summary-label">Margin %</div>
-                    <div class="sr-summary-value ${s.margin_pct !== null && s.margin_pct < 0 ? 'sr-neg' : ''}">${marginStr}</div>
-                    <div class="sr-summary-sub">Laba Kotor ÷ Penjualan Bersih</div>
-                </div>
-                <div class="sr-summary-card">
-                    <div class="sr-summary-label">Jumlah Invoice</div>
-                    <div class="sr-summary-value">${s.jumlah_invoice.toLocaleString('id-ID')}</div>
-                    <div class="sr-summary-sub">Tidak termasuk Cancel/Batal</div>
-                </div>
-                <div class="sr-summary-card">
-                    <div class="sr-summary-label">Rata-rata Nilai Invoice</div>
-                    <div class="sr-summary-value">${rp(s.rata_nilai_invoice)}</div>
-                    <div class="sr-summary-sub">Penjualan Bersih ÷ Jml Invoice</div>
-                </div>
-            `;
+            const summaryCardsHtml = [];
+            const isFullSummary = s.penjualan_bersih !== undefined;
+
+            if (isFullSummary) {
+                const avgDayTooltip = `Penjualan bersih (${rp(s.penjualan_bersih)}) ÷ ${s.hari_pembagi} hari dalam rentang (dibatasi s/d hari ini)`;
+                summaryCardsHtml.push(`
+                    <div class="sr-summary-card" title="Kotor: ${rp(s.penjualan_kotor)} | Diskon: ${rp(s.diskon)} | Retur: ${rp(s.retur)}">
+                        <div class="sr-summary-label">Penjualan Bersih (DPP)</div>
+                        <div class="sr-summary-value">${rp(s.penjualan_bersih)}</div>
+                        <div class="sr-summary-sub" title="${avgDayTooltip}">Rata-rata/hari: ${rp(s.rata_penjualan_hari)} (${s.hari_pembagi} hr)</div>
+                    </div>
+                `);
+            } else if (s.penjualan_kotor !== undefined) {
+                summaryCardsHtml.push(`
+                    <div class="sr-summary-card">
+                        <div class="sr-summary-label">Penjualan Kotor</div>
+                        <div class="sr-summary-value">${rp(s.penjualan_kotor)}</div>
+                        <div class="sr-summary-sub">Total sebelum diskon &amp; retur</div>
+                    </div>
+                `);
+            }
+
+            if (!isFullSummary && s.diskon !== undefined) {
+                summaryCardsHtml.push(`
+                    <div class="sr-summary-card">
+                        <div class="sr-summary-label">Diskon</div>
+                        <div class="sr-summary-value">${rp(s.diskon)}</div>
+                        <div class="sr-summary-sub">Total diskon invoice</div>
+                    </div>
+                `);
+            }
+
+            if (!isFullSummary && s.retur !== undefined) {
+                summaryCardsHtml.push(`
+                    <div class="sr-summary-card">
+                        <div class="sr-summary-label">Retur</div>
+                        <div class="sr-summary-value">${rp(s.retur)}</div>
+                        <div class="sr-summary-sub">Total retur penjualan</div>
+                    </div>
+                `);
+            }
+
+            if (s.hpp !== undefined) {
+                summaryCardsHtml.push(`
+                    <div class="sr-summary-card">
+                        <div class="sr-summary-label">HPP Terjual</div>
+                        <div class="sr-summary-value">${rp(s.hpp)}</div>
+                        <div class="sr-summary-sub">${s.hpp_retur_rusak > 0 ? 'Termasuk retur rusak: ' + rp(s.hpp_retur_rusak) : 'Snapshot saat penjualan'}</div>
+                    </div>
+                `);
+            }
+
+            if (s.laba_kotor !== undefined) {
+                const labaNeg = s.laba_kotor < 0;
+                summaryCardsHtml.push(`
+                    <div class="sr-summary-card">
+                        <div class="sr-summary-label">Laba Kotor</div>
+                        <div class="sr-summary-value ${labaNeg ? 'sr-neg' : ''}" style="${labaNeg ? '' : 'color:var(--emerald-600);'}">${rp(s.laba_kotor)}</div>
+                        <div class="sr-summary-sub">Penjualan Bersih − HPP</div>
+                    </div>
+                `);
+            }
+
+            if (s.margin_pct !== undefined) {
+                const marginStr = _srFormatMargin(s.margin_pct);
+                summaryCardsHtml.push(`
+                    <div class="sr-summary-card">
+                        <div class="sr-summary-label">Margin %</div>
+                        <div class="sr-summary-value ${s.margin_pct !== null && s.margin_pct < 0 ? 'sr-neg' : ''}">${marginStr}</div>
+                        <div class="sr-summary-sub">Laba Kotor ÷ Penjualan Bersih</div>
+                    </div>
+                `);
+            }
+
+            if (s.jumlah_invoice !== undefined) {
+                summaryCardsHtml.push(`
+                    <div class="sr-summary-card">
+                        <div class="sr-summary-label">Jumlah Invoice</div>
+                        <div class="sr-summary-value">${Number(s.jumlah_invoice || 0).toLocaleString('id-ID')}</div>
+                        <div class="sr-summary-sub">Tidak termasuk Cancel/Batal</div>
+                    </div>
+                `);
+            }
+
+            if (s.rata_nilai_invoice !== undefined) {
+                summaryCardsHtml.push(`
+                    <div class="sr-summary-card">
+                        <div class="sr-summary-label">Rata-rata Nilai Invoice</div>
+                        <div class="sr-summary-value">${rp(s.rata_nilai_invoice)}</div>
+                        <div class="sr-summary-sub">Penjualan Bersih ÷ Jml Invoice</div>
+                    </div>
+                `);
+            }
+
+            cardsEl.innerHTML = summaryCardsHtml.join('');
         }
 
         if (d.group === 'day' || d.group === 'month') {
             const isDay = d.group === 'day';
+            const colCount = 5 + (hasBersih ? 1 : 0) + (hasHpp ? 1 : 0) + (hasLaba ? 1 : 0) + (hasMargin ? 1 : 0);
             if (thead) {
                 thead.innerHTML = `
                     <tr>
@@ -15646,19 +15717,19 @@ async function fetchSalesReport(page = 1) {
                         <th style="text-align:right;">Penjualan Kotor</th>
                         <th style="text-align:right;">Diskon</th>
                         <th style="text-align:right;">Retur</th>
-                        <th style="text-align:right;">Penjualan Bersih</th>
-                        <th style="text-align:right;">HPP</th>
-                        <th style="text-align:right;">Laba Kotor</th>
-                        <th style="text-align:right;">Margin %</th>
+                        ${hasBersih ? '<th style="text-align:right;">Penjualan Bersih</th>' : ''}
+                        ${hasHpp ? '<th style="text-align:right;">HPP</th>' : ''}
+                        ${hasLaba ? '<th style="text-align:right;">Laba Kotor</th>' : ''}
+                        ${hasMargin ? '<th style="text-align:right;">Margin %</th>' : ''}
                     </tr>
                 `;
             }
 
             if (!d.rows || d.rows.length === 0) {
-                tbody.innerHTML = '<tr><td colspan="9" style="text-align:center; padding:2.5rem; color:var(--gray-400);">Tidak ada transaksi pada rentang & filter ini</td></tr>';
+                tbody.innerHTML = `<tr><td colspan="${colCount}" style="text-align:center; padding:2.5rem; color:var(--gray-400);">Tidak ada transaksi pada rentang & filter ini</td></tr>`;
             } else {
                 tbody.innerHTML = d.rows.map(r => {
-                    const isNeg = r.laba_kotor < 0 || (r.margin_pct !== null && r.margin_pct < 0);
+                    const isNeg = (hasLaba && r.laba_kotor < 0) || (hasMargin && r.margin_pct !== null && r.margin_pct < 0);
                     const periodDisp = isDay
                         ? formatDate(r.period)
                         : `${_srFormatMonthLabel(r.period)}${r.is_partial ? ' <span class="badge-partial-period">(sebagian)</span>' : ''}`;
@@ -15673,16 +15744,16 @@ async function fetchSalesReport(page = 1) {
                             <td style="text-align:right;">${rp(r.penjualan_kotor)}</td>
                             <td style="text-align:right;">${rp(r.diskon)}</td>
                             <td style="text-align:right;">${rp(r.retur)}</td>
-                            <td style="text-align:right; font-weight:600;">${rp(r.penjualan_bersih)}</td>
-                            <td style="text-align:right;">${rp(r.hpp)}</td>
-                            <td style="text-align:right; font-weight:700;" class="${isNeg ? 'sr-neg' : ''}">${rp(r.laba_kotor)}</td>
-                            <td style="text-align:right;" class="${isNeg ? 'sr-neg' : ''}">${_srFormatMargin(r.margin_pct)}</td>
+                            ${hasBersih ? `<td style="text-align:right; font-weight:600;">${rp(r.penjualan_bersih)}</td>` : ''}
+                            ${hasHpp ? `<td style="text-align:right;">${rp(r.hpp)}</td>` : ''}
+                            ${hasLaba ? `<td style="text-align:right; font-weight:700;" class="${isNeg ? 'sr-neg' : ''}">${rp(r.laba_kotor)}</td>` : ''}
+                            ${hasMargin ? `<td style="text-align:right;" class="${isNeg ? 'sr-neg' : ''}">${_srFormatMargin(r.margin_pct)}</td>` : ''}
                         </tr>
                     `;
                 }).join('');
 
                 const tot = d.totals;
-                const totNeg = tot.laba_kotor < 0 || (tot.margin_pct !== null && tot.margin_pct < 0);
+                const totNeg = (hasLaba && tot.laba_kotor < 0) || (hasMargin && tot.margin_pct !== null && tot.margin_pct < 0);
                 tfoot.innerHTML = `
                     <tr>
                         <td>TOTAL</td>
@@ -15690,10 +15761,10 @@ async function fetchSalesReport(page = 1) {
                         <td style="text-align:right;">${rp(tot.penjualan_kotor)}</td>
                         <td style="text-align:right;">${rp(tot.diskon)}</td>
                         <td style="text-align:right;">${rp(tot.retur)}</td>
-                        <td style="text-align:right;">${rp(tot.penjualan_bersih)}</td>
-                        <td style="text-align:right;">${rp(tot.hpp)}</td>
-                        <td style="text-align:right;" class="${totNeg ? 'sr-neg' : ''}">${rp(tot.laba_kotor)}</td>
-                        <td style="text-align:right;" class="${totNeg ? 'sr-neg' : ''}">${_srFormatMargin(tot.margin_pct)}</td>
+                        ${hasBersih ? `<td style="text-align:right;">${rp(tot.penjualan_bersih)}</td>` : ''}
+                        ${hasHpp ? `<td style="text-align:right;">${rp(tot.hpp)}</td>` : ''}
+                        ${hasLaba ? `<td style="text-align:right;" class="${totNeg ? 'sr-neg' : ''}">${rp(tot.laba_kotor)}</td>` : ''}
+                        ${hasMargin ? `<td style="text-align:right;" class="${totNeg ? 'sr-neg' : ''}">${_srFormatMargin(tot.margin_pct)}</td>` : ''}
                     </tr>
                 `;
             }
@@ -15701,40 +15772,71 @@ async function fetchSalesReport(page = 1) {
             if (pagEl) pagEl.innerHTML = '';
         } else {
             // group === 'invoice'
+            const isFullInvoiceMode = hasBersih || hasHpp || hasLaba || hasMargin;
+            const colCount = isFullInvoiceMode
+                ? (5 + (hasBersih ? 1 : 0) + (hasHpp ? 1 : 0) + (hasLaba ? 1 : 0) + (hasMargin ? 1 : 0))
+                : 8;
             if (thead) {
-                thead.innerHTML = `
-                    <tr>
-                        <th>No. Invoice</th>
-                        <th>Tanggal</th>
-                        <th>Pelanggan</th>
-                        <th style="text-align:right;">Penjualan Bersih</th>
-                        <th style="text-align:right;">HPP</th>
-                        <th style="text-align:right;">Laba</th>
-                        <th style="text-align:right;">Margin %</th>
-                        <th>Tipe Pembayaran</th>
-                        <th>Status</th>
-                    </tr>
-                `;
+                thead.innerHTML = isFullInvoiceMode
+                    ? `
+                        <tr>
+                            <th>No. Invoice</th>
+                            <th>Tanggal</th>
+                            <th>Pelanggan</th>
+                            ${hasBersih ? '<th style="text-align:right;">Penjualan Bersih</th>' : ''}
+                            ${hasHpp ? '<th style="text-align:right;">HPP</th>' : ''}
+                            ${hasLaba ? '<th style="text-align:right;">Laba</th>' : ''}
+                            ${hasMargin ? '<th style="text-align:right;">Margin %</th>' : ''}
+                            <th>Tipe Pembayaran</th>
+                            <th>Status</th>
+                        </tr>
+                    `
+                    : `
+                        <tr>
+                            <th>No. Invoice</th>
+                            <th>Tanggal</th>
+                            <th>Pelanggan</th>
+                            <th style="text-align:right;">Penjualan Kotor</th>
+                            <th style="text-align:right;">Diskon</th>
+                            <th style="text-align:right;">Retur</th>
+                            <th>Tipe Pembayaran</th>
+                            <th>Status</th>
+                        </tr>
+                    `;
             }
 
             if (!d.rows || d.rows.length === 0) {
-                tbody.innerHTML = '<tr><td colspan="9" style="text-align:center; padding:2.5rem; color:var(--gray-400);">Tidak ada invoice pada rentang & filter ini</td></tr>';
+                tbody.innerHTML = `<tr><td colspan="${colCount}" style="text-align:center; padding:2.5rem; color:var(--gray-400);">Tidak ada invoice pada rentang & filter ini</td></tr>`;
             } else {
                 tbody.innerHTML = d.rows.map(r => {
-                    const isNeg = r.laba < 0 || (r.margin_pct !== null && r.margin_pct < 0);
-                    const estBadge = r.hpp_estimasi
+                    const isNeg = (hasLaba && r.laba < 0) || (hasMargin && r.margin_pct !== null && r.margin_pct < 0);
+                    const estBadge = (hasHpp && r.hpp_estimasi)
                         ? `<span class="badge-hpp-estimasi" title="HPP berasal dari estimasi/backfill atau invoice import outstanding">HPP estimasi</span>`
                         : '';
                     const statusLower = (r.status || '').toLowerCase();
+                    if (isFullInvoiceMode) {
+                        return `
+                            <tr class="${isNeg ? 'sr-row-neg' : ''}">
+                                <td style="font-weight:600; color:var(--blue-600);">${escapeHtml(r.id)}${estBadge}</td>
+                                <td>${formatDate(r.date)}</td>
+                                <td>${escapeHtml(r.customer_name)}</td>
+                                ${hasBersih ? `<td style="text-align:right; font-weight:600;">${rp(r.penjualan_bersih)}</td>` : ''}
+                                ${hasHpp ? `<td style="text-align:right;">${rp(r.hpp)}</td>` : ''}
+                                ${hasLaba ? `<td style="text-align:right; font-weight:700;" class="${isNeg ? 'sr-neg' : ''}">${rp(r.laba)}</td>` : ''}
+                                ${hasMargin ? `<td style="text-align:right;" class="${isNeg ? 'sr-neg' : ''}">${_srFormatMargin(r.margin_pct)}</td>` : ''}
+                                <td>${escapeHtml(r.payment_type_name)}</td>
+                                <td><span class="badge-status ${statusLower.includes('belum') ? 'belum' : statusLower.replace(/\s+/g, '-')}">${capitalize(r.status)}</span></td>
+                            </tr>
+                        `;
+                    }
                     return `
-                        <tr class="${isNeg ? 'sr-row-neg' : ''}">
-                            <td style="font-weight:600; color:var(--blue-600);">${escapeHtml(r.id)}${estBadge}</td>
+                        <tr>
+                            <td style="font-weight:600; color:var(--blue-600);">${escapeHtml(r.id)}</td>
                             <td>${formatDate(r.date)}</td>
                             <td>${escapeHtml(r.customer_name)}</td>
-                            <td style="text-align:right; font-weight:600;">${rp(r.penjualan_bersih)}</td>
-                            <td style="text-align:right;">${rp(r.hpp)}</td>
-                            <td style="text-align:right; font-weight:700;" class="${isNeg ? 'sr-neg' : ''}">${rp(r.laba)}</td>
-                            <td style="text-align:right;" class="${isNeg ? 'sr-neg' : ''}">${_srFormatMargin(r.margin_pct)}</td>
+                            <td style="text-align:right;">${rp(r.penjualan_kotor)}</td>
+                            <td style="text-align:right;">${rp(r.diskon)}</td>
+                            <td style="text-align:right;">${rp(r.retur)}</td>
                             <td>${escapeHtml(r.payment_type_name)}</td>
                             <td><span class="badge-status ${statusLower.includes('belum') ? 'belum' : statusLower.replace(/\s+/g, '-')}">${capitalize(r.status)}</span></td>
                         </tr>
@@ -15742,18 +15844,29 @@ async function fetchSalesReport(page = 1) {
                 }).join('');
 
                 const tot = d.totals;
-                const totNeg = tot.laba_kotor < 0 || (tot.margin_pct !== null && tot.margin_pct < 0);
-                tfoot.innerHTML = `
-                    <tr>
-                        <td>TOTAL</td>
-                        <td colspan="2">${tot.jml_invoice} invoice</td>
-                        <td style="text-align:right;">${rp(tot.penjualan_bersih)}</td>
-                        <td style="text-align:right;">${rp(tot.hpp)}</td>
-                        <td style="text-align:right;" class="${totNeg ? 'sr-neg' : ''}">${rp(tot.laba_kotor)}</td>
-                        <td style="text-align:right;" class="${totNeg ? 'sr-neg' : ''}">${_srFormatMargin(tot.margin_pct)}</td>
-                        <td colspan="2"></td>
-                    </tr>
-                `;
+                const totNeg = (hasLaba && tot.laba_kotor < 0) || (hasMargin && tot.margin_pct !== null && tot.margin_pct < 0);
+                tfoot.innerHTML = isFullInvoiceMode
+                    ? `
+                        <tr>
+                            <td>TOTAL</td>
+                            <td colspan="2">${tot.jml_invoice} invoice</td>
+                            ${hasBersih ? `<td style="text-align:right;">${rp(tot.penjualan_bersih)}</td>` : ''}
+                            ${hasHpp ? `<td style="text-align:right;">${rp(tot.hpp)}</td>` : ''}
+                            ${hasLaba ? `<td style="text-align:right;" class="${totNeg ? 'sr-neg' : ''}">${rp(tot.laba_kotor)}</td>` : ''}
+                            ${hasMargin ? `<td style="text-align:right;" class="${totNeg ? 'sr-neg' : ''}">${_srFormatMargin(tot.margin_pct)}</td>` : ''}
+                            <td colspan="2"></td>
+                        </tr>
+                    `
+                    : `
+                        <tr>
+                            <td>TOTAL</td>
+                            <td colspan="2">${tot.jml_invoice} invoice</td>
+                            <td style="text-align:right;">${rp(tot.penjualan_kotor)}</td>
+                            <td style="text-align:right;">${rp(tot.diskon)}</td>
+                            <td style="text-align:right;">${rp(tot.retur)}</td>
+                            <td colspan="2"></td>
+                        </tr>
+                    `;
             }
 
             if (d.pagination && typeof renderPagination === 'function') {
@@ -15787,47 +15900,89 @@ async function exportSalesReportExcel() {
         if (!res.ok || !json.success) throw new Error(json.error || 'Gagal export Excel');
 
         const d = json.data;
+        const sampleRow = (Array.isArray(d.rows) && d.rows.length > 0) ? d.rows[0] : (d.totals || {});
+        const hasBersih = sampleRow.penjualan_bersih !== undefined || d.totals?.penjualan_bersih !== undefined;
+        const hasHpp = sampleRow.hpp !== undefined || d.totals?.hpp !== undefined;
+        const hasLaba = sampleRow.laba_kotor !== undefined || sampleRow.laba !== undefined || d.totals?.laba_kotor !== undefined;
+        const hasMargin = sampleRow.margin_pct !== undefined || d.totals?.margin_pct !== undefined;
+        const isFullExport = hasBersih || hasHpp || hasLaba || hasMargin;
+
         const groupLabel = d.group === 'day' ? 'Per Hari' : (d.group === 'month' ? 'Per Bulan' : 'Per Invoice');
         const aoa = [
-            [`Laporan Penjualan & Laba (${groupLabel})`],
-            [`Periode: ${formatDate(d.from)} s/d ${formatDate(d.to)} (Basis DPP / Tanpa PPN)`],
+            [`${isFullExport ? 'Laporan Penjualan & Laba' : 'Laporan Penjualan'} (${groupLabel})`],
+            [`Periode: ${formatDate(d.from)} s/d ${formatDate(d.to)}${isFullExport ? ' (Basis DPP / Tanpa PPN)' : ''}`],
             []
         ];
 
         if (d.group === 'invoice') {
-            aoa.push(['No. Invoice', 'Tanggal', 'Pelanggan', 'Penjualan Bersih', 'HPP', 'Laba', 'Margin %', 'Tipe Pembayaran', 'Status', 'HPP Estimasi']);
-            for (const r of d.rows) {
+            if (isFullExport) {
+                aoa.push(['No. Invoice', 'Tanggal', 'Pelanggan', 'Penjualan Bersih', 'HPP', 'Laba', 'Margin %', 'Tipe Pembayaran', 'Status', 'HPP Estimasi']);
+                for (const r of d.rows) {
+                    aoa.push([
+                        r.id,
+                        r.date,
+                        r.customer_name,
+                        r.penjualan_bersih,
+                        r.hpp,
+                        r.laba,
+                        r.margin_pct !== null && r.margin_pct !== undefined ? Number(r.margin_pct.toFixed(1)) : '-',
+                        r.payment_type_name,
+                        r.status,
+                        r.hpp_estimasi ? 'Ya' : 'Tidak'
+                    ]);
+                }
                 aoa.push([
-                    r.id,
-                    r.date,
-                    r.customer_name,
-                    r.penjualan_bersih,
-                    r.hpp,
-                    r.laba,
-                    r.margin_pct !== null ? Number(r.margin_pct.toFixed(1)) : '-',
-                    r.payment_type_name,
-                    r.status,
-                    r.hpp_estimasi ? 'Ya' : 'Tidak'
+                    'TOTAL',
+                    '',
+                    `${d.totals.jml_invoice} invoice`,
+                    d.totals.penjualan_bersih,
+                    d.totals.hpp,
+                    d.totals.laba_kotor,
+                    d.totals.margin_pct !== null && d.totals.margin_pct !== undefined ? Number(d.totals.margin_pct.toFixed(1)) : '-',
+                    '',
+                    '',
+                    ''
                 ]);
+            } else {
+                aoa.push(['No. Invoice', 'Tanggal', 'Pelanggan', 'Penjualan Kotor', 'Diskon', 'Retur', 'Tipe Pembayaran', 'Status']);
+                for (const r of d.rows) {
+                    aoa.push([
+                        r.id,
+                        r.date,
+                        r.customer_name,
+                        r.penjualan_kotor,
+                        r.diskon,
+                        r.retur,
+                        r.payment_type_name,
+                        r.status
+                    ]);
+                }
+                aoa.push(['TOTAL', '', `${d.totals.jml_invoice} invoice`, d.totals.penjualan_kotor, d.totals.diskon, d.totals.retur, '', '']);
             }
-            aoa.push(['TOTAL', '', `${d.totals.jml_invoice} invoice`, d.totals.penjualan_bersih, d.totals.hpp, d.totals.laba_kotor, d.totals.margin_pct !== null ? Number(d.totals.margin_pct.toFixed(1)) : '-', '', '', '']);
         } else {
-            aoa.push([d.group === 'day' ? 'Tanggal' : 'Bulan', 'Jml Invoice', 'Penjualan Kotor', 'Diskon', 'Retur', 'Penjualan Bersih', 'HPP', 'Laba Kotor', 'Margin %']);
+            const headers = [d.group === 'day' ? 'Tanggal' : 'Bulan', 'Jml Invoice', 'Penjualan Kotor', 'Diskon', 'Retur'];
+            if (hasBersih) headers.push('Penjualan Bersih');
+            if (hasHpp) headers.push('HPP');
+            if (hasLaba) headers.push('Laba Kotor');
+            if (hasMargin) headers.push('Margin %');
+            aoa.push(headers);
+
             for (const r of d.rows) {
                 const lbl = d.group === 'month' && r.is_partial ? `${r.period} (sebagian)` : r.period;
-                aoa.push([
-                    lbl,
-                    r.jml_invoice,
-                    r.penjualan_kotor,
-                    r.diskon,
-                    r.retur,
-                    r.penjualan_bersih,
-                    r.hpp,
-                    r.laba_kotor,
-                    r.margin_pct !== null ? Number(r.margin_pct.toFixed(1)) : '-'
-                ]);
+                const rowVals = [lbl, r.jml_invoice, r.penjualan_kotor, r.diskon, r.retur];
+                if (hasBersih) rowVals.push(r.penjualan_bersih);
+                if (hasHpp) rowVals.push(r.hpp);
+                if (hasLaba) rowVals.push(r.laba_kotor);
+                if (hasMargin) rowVals.push(r.margin_pct !== null && r.margin_pct !== undefined ? Number(r.margin_pct.toFixed(1)) : '-');
+                aoa.push(rowVals);
             }
-            aoa.push(['TOTAL', d.totals.jml_invoice, d.totals.penjualan_kotor, d.totals.diskon, d.totals.retur, d.totals.penjualan_bersih, d.totals.hpp, d.totals.laba_kotor, d.totals.margin_pct !== null ? Number(d.totals.margin_pct.toFixed(1)) : '-']);
+
+            const totVals = ['TOTAL', d.totals.jml_invoice, d.totals.penjualan_kotor, d.totals.diskon, d.totals.retur];
+            if (hasBersih) totVals.push(d.totals.penjualan_bersih);
+            if (hasHpp) totVals.push(d.totals.hpp);
+            if (hasLaba) totVals.push(d.totals.laba_kotor);
+            if (hasMargin) totVals.push(d.totals.margin_pct !== null && d.totals.margin_pct !== undefined ? Number(d.totals.margin_pct.toFixed(1)) : '-');
+            aoa.push(totVals);
         }
 
         const ws = XLSX.utils.aoa_to_sheet(aoa);

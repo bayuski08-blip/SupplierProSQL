@@ -6334,6 +6334,56 @@ async function computeGroupedSalesReport(clientOrPool, { group, from, to, custom
   };
 }
 
+function sanitizeSalesSummaryForRole(summary, req) {
+  if (!isHppRestricted(req)) return summary;
+  return {
+    penjualan_kotor: summary.penjualan_kotor,
+    diskon: summary.diskon,
+    retur: summary.retur,
+    jumlah_invoice: summary.jumlah_invoice
+  };
+}
+
+function sanitizeSalesReportForRole(result, req) {
+  if (!isHppRestricted(req)) return result;
+  const sanitizeTotals = (t) => ({
+    jml_invoice: t.jml_invoice,
+    penjualan_kotor: t.penjualan_kotor,
+    diskon: t.diskon,
+    retur: t.retur
+  });
+  if (result.group === 'invoice') {
+    return {
+      ...result,
+      rows: result.rows.map(r => ({
+        id: r.id,
+        date: r.date,
+        customer_id: r.customer_id,
+        customer_name: r.customer_name,
+        payment_type_id: r.payment_type_id,
+        payment_type_name: r.payment_type_name,
+        status: r.status,
+        penjualan_kotor: r.penjualan_kotor,
+        diskon: r.diskon,
+        retur: r.retur
+      })),
+      totals: sanitizeTotals(result.totals)
+    };
+  }
+  return {
+    ...result,
+    rows: result.rows.map(r => ({
+      period: r.period,
+      is_partial: r.is_partial,
+      jml_invoice: r.jml_invoice,
+      penjualan_kotor: r.penjualan_kotor,
+      diskon: r.diskon,
+      retur: r.retur
+    })),
+    totals: sanitizeTotals(result.totals)
+  };
+}
+
 // --- Laporan Penjualan Endpoints (Admin & Kasir) ---
 app.get('/api/laporan/penjualan/ringkasan', authenticateToken, authorizeRoles('admin', 'kasir'), async (req, res) => {
   try {
@@ -6349,7 +6399,8 @@ app.get('/api/laporan/penjualan/ringkasan', authenticateToken, authorizeRoles('a
       payment_type_id: req.query.payment_type_id,
       status: req.query.status
     });
-    res.json({ success: true, data: { from, to, ...summary } });
+    const safeSummary = sanitizeSalesSummaryForRole(summary, req);
+    res.json({ success: true, data: { from, to, ...safeSummary } });
   } catch (err) {
     res.status(err.status || 500).json({ success: false, error: err.message });
   }
@@ -6375,12 +6426,13 @@ app.get('/api/laporan/penjualan', authenticateToken, authorizeRoles('admin', 'ka
       limit: req.query.limit || 80,
       all: allFlag
     });
+    const safeResult = sanitizeSalesReportForRole(result, req);
     res.json({
       success: true,
       data: {
         from: validated.from,
         to: validated.to,
-        ...result
+        ...safeResult
       }
     });
   } catch (err) {
@@ -6396,7 +6448,8 @@ app.get('/api/laporan/penjualan/export-pdf', authenticateToken, authorizeRoles('
       to: req.query.to,
       group
     });
-    const result = await computeGroupedSalesReport(pool, {
+    const restricted = isHppRestricted(req);
+    const rawResult = await computeGroupedSalesReport(pool, {
       group: validated.group,
       from: validated.from,
       to: validated.to,
@@ -6405,13 +6458,15 @@ app.get('/api/laporan/penjualan/export-pdf', authenticateToken, authorizeRoles('
       status: req.query.status,
       all: true
     });
-    const summary = await computeSalesSummary(pool, {
+    const result = sanitizeSalesReportForRole(rawResult, req);
+    const rawSummary = await computeSalesSummary(pool, {
       from: validated.from,
       to: validated.to,
       customer_id: req.query.customer_id,
       payment_type_id: req.query.payment_type_id,
       status: req.query.status
     });
+    const summary = sanitizeSalesSummaryForRole(rawSummary, req);
 
     const companyRes = await pool.query("SELECT value FROM settings WHERE `key` = 'company_name'");
     const companyName = companyRes.rows[0]?.value || 'SupplierPro';
@@ -6447,37 +6502,59 @@ app.get('/api/laporan/penjualan/export-pdf', authenticateToken, authorizeRoles('
     const pageHeight = doc.page.height;
     const contentWidth = pageWidth - margin * 2;
 
-    const cols = validated.group === 'invoice'
-      ? [
-        { label: 'No. Invoice', width: 105, align: 'left' },
-        { label: 'Tanggal', width: 65, align: 'center' },
-        { label: 'Pelanggan', width: 130, align: 'left' },
-        { label: 'Penj. Bersih', width: 95, align: 'right' },
-        { label: 'HPP', width: 90, align: 'right' },
-        { label: 'Laba', width: 90, align: 'right' },
-        { label: 'Margin', width: 55, align: 'right' },
-        { label: 'Tipe', width: 75, align: 'left' },
-        { label: 'Status', width: 65, align: 'center' }
-      ]
-      : [
-        { label: validated.group === 'day' ? 'Tanggal' : 'Bulan', width: 105, align: 'left' },
-        { label: 'Jml Inv', width: 55, align: 'right' },
-        { label: 'Penj. Kotor', width: 95, align: 'right' },
-        { label: 'Diskon', width: 75, align: 'right' },
-        { label: 'Retur', width: 80, align: 'right' },
-        { label: 'Penj. Bersih', width: 95, align: 'right' },
-        { label: 'HPP', width: 90, align: 'right' },
-        { label: 'Laba Kotor', width: 95, align: 'right' },
-        { label: 'Margin', width: 80, align: 'right' }
-      ];
+    const cols = restricted
+      ? (validated.group === 'invoice'
+        ? [
+          { label: 'No. Invoice', width: 115, align: 'left' },
+          { label: 'Tanggal', width: 70, align: 'center' },
+          { label: 'Pelanggan', width: 140, align: 'left' },
+          { label: 'Penj. Kotor', width: 105, align: 'right' },
+          { label: 'Diskon', width: 95, align: 'right' },
+          { label: 'Retur', width: 95, align: 'right' },
+          { label: 'Tipe', width: 80, align: 'left' },
+          { label: 'Status', width: 70, align: 'center' }
+        ]
+        : [
+          { label: validated.group === 'day' ? 'Tanggal' : 'Bulan', width: 150, align: 'left' },
+          { label: 'Jml Inv', width: 90, align: 'right' },
+          { label: 'Penj. Kotor', width: 180, align: 'right' },
+          { label: 'Diskon', width: 170, align: 'right' },
+          { label: 'Retur', width: 180, align: 'right' }
+        ])
+      : (validated.group === 'invoice'
+        ? [
+          { label: 'No. Invoice', width: 105, align: 'left' },
+          { label: 'Tanggal', width: 65, align: 'center' },
+          { label: 'Pelanggan', width: 130, align: 'left' },
+          { label: 'Penj. Bersih', width: 95, align: 'right' },
+          { label: 'HPP', width: 90, align: 'right' },
+          { label: 'Laba', width: 90, align: 'right' },
+          { label: 'Margin', width: 55, align: 'right' },
+          { label: 'Tipe', width: 75, align: 'left' },
+          { label: 'Status', width: 65, align: 'center' }
+        ]
+        : [
+          { label: validated.group === 'day' ? 'Tanggal' : 'Bulan', width: 105, align: 'left' },
+          { label: 'Jml Inv', width: 55, align: 'right' },
+          { label: 'Penj. Kotor', width: 95, align: 'right' },
+          { label: 'Diskon', width: 75, align: 'right' },
+          { label: 'Retur', width: 80, align: 'right' },
+          { label: 'Penj. Bersih', width: 95, align: 'right' },
+          { label: 'HPP', width: 90, align: 'right' },
+          { label: 'Laba Kotor', width: 95, align: 'right' },
+          { label: 'Margin', width: 80, align: 'right' }
+        ]);
 
     let currentY = 36;
     const drawHeader = () => {
       doc.fontSize(14).font('Helvetica-Bold').fillColor('#111827')
         .text(`${companyName} — Laporan Penjualan (${groupLabel})`, margin, currentY);
       currentY += 18;
+      const summaryLine = restricted
+        ? `Periode: ${fmtDateId(validated.from)} s/d ${fmtDateId(validated.to)}  |  Jml Invoice: ${summary.jumlah_invoice}  |  Penj. Kotor: ${fmtRp(summary.penjualan_kotor)}  |  Diskon: ${fmtRp(summary.diskon)}  |  Retur: ${fmtRp(summary.retur)}`
+        : `Periode: ${fmtDateId(validated.from)} s/d ${fmtDateId(validated.to)}  |  Basis: DPP (Tanpa PPN)  |  Penjualan Bersih: ${fmtRp(summary.penjualan_bersih)}  |  HPP: ${fmtRp(summary.hpp)}  |  Laba Kotor: ${fmtRp(summary.laba_kotor)}  |  Margin: ${fmtMargin(summary.margin_pct)}`;
       doc.fontSize(9).font('Helvetica').fillColor('#4b5563')
-        .text(`Periode: ${fmtDateId(validated.from)} s/d ${fmtDateId(validated.to)}  |  Basis: DPP (Tanpa PPN)  |  Penjualan Bersih: ${fmtRp(summary.penjualan_bersih)}  |  HPP: ${fmtRp(summary.hpp)}  |  Laba Kotor: ${fmtRp(summary.laba_kotor)}  |  Margin: ${fmtMargin(summary.margin_pct)}`, margin, currentY);
+        .text(summaryLine, margin, currentY);
       currentY += 16;
 
       doc.rect(margin, currentY, contentWidth, 20).fill('#f3f4f6');
@@ -6515,7 +6592,31 @@ app.get('/api/laporan/penjualan/export-pdf', authenticateToken, authorizeRoles('
     };
 
     for (const r of result.rows) {
-      if (validated.group === 'invoice') {
+      if (restricted) {
+        if (validated.group === 'invoice') {
+          drawRow([
+            r.id,
+            fmtDateId(r.date),
+            r.customer_name,
+            fmtRp(r.penjualan_kotor),
+            fmtRp(r.diskon),
+            fmtRp(r.retur),
+            r.payment_type_name,
+            r.status
+          ]);
+        } else {
+          const pLabel = validated.group === 'day'
+            ? fmtDateId(r.period)
+            : (r.period + (r.is_partial ? ' (sebagian)' : ''));
+          drawRow([
+            pLabel,
+            r.jml_invoice,
+            fmtRp(r.penjualan_kotor),
+            fmtRp(r.diskon),
+            fmtRp(r.retur)
+          ]);
+        }
+      } else if (validated.group === 'invoice') {
         drawRow([
           r.id + (r.hpp_estimasi ? ' *' : ''),
           fmtDateId(r.date),
@@ -6545,7 +6646,28 @@ app.get('/api/laporan/penjualan/export-pdf', authenticateToken, authorizeRoles('
       }
     }
 
-    if (validated.group === 'invoice') {
+    if (restricted) {
+      if (validated.group === 'invoice') {
+        drawRow([
+          'TOTAL',
+          `${result.totals.jml_invoice} inv`,
+          '',
+          fmtRp(result.totals.penjualan_kotor),
+          fmtRp(result.totals.diskon),
+          fmtRp(result.totals.retur),
+          '',
+          ''
+        ], true);
+      } else {
+        drawRow([
+          'TOTAL',
+          result.totals.jml_invoice,
+          fmtRp(result.totals.penjualan_kotor),
+          fmtRp(result.totals.diskon),
+          fmtRp(result.totals.retur)
+        ], true);
+      }
+    } else if (validated.group === 'invoice') {
       drawRow([
         'TOTAL',
         `${result.totals.jml_invoice} inv`,

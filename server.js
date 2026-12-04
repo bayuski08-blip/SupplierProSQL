@@ -4985,7 +4985,6 @@ app.post('/api/finance/receivables/export-pdf', authenticateToken, authorizeRole
     if (filterMeta) {
       const nf = filterMeta.normalized;
       const parts = [];
-      if (nf.q) parts.push(`Cari: "${nf.q}"`);
       if (nf.status && nf.status !== 'all') {
         const statusLabels = {
           'belum bayar': 'Belum Lunas',

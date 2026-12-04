@@ -236,10 +236,19 @@ const pool = {
 pool.query(`
   CREATE TABLE IF NOT EXISTS settings (
     \`key\` VARCHAR(255) PRIMARY KEY,
-    value TEXT
+    value LONGTEXT
   )
-`).then(() => {
-  pool.query(`
+`).then(async () => {
+  try {
+    const [cols] = await mysqlPool.query("SHOW COLUMNS FROM settings LIKE 'value'");
+    if (cols && cols.length > 0 && String(cols[0].Type || '').toLowerCase() !== 'longtext') {
+      await mysqlPool.query("ALTER TABLE settings MODIFY COLUMN value LONGTEXT");
+      console.log('[Startup] Migrated settings.value column to LONGTEXT.');
+    }
+  } catch (alterErr) {
+    console.error('[Startup] Failed to migrate settings.value to LONGTEXT:', alterErr.message);
+  }
+  await pool.query(`
     INSERT IGNORE INTO settings (\`key\`, value) VALUES
     ('prefix_product', 'P'),
     ('prefix_customer', 'C'),
@@ -2024,19 +2033,24 @@ app.get('/api/settings', authenticateToken, async (req, res) => {
 
 app.post('/api/settings', authenticateToken, authorizeRoles('admin'), async (req, res) => {
   const settings = req.body;
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
+    return res.status(400).json({ error: 'Invalid settings payload' });
+  }
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
     for (const [key, value] of Object.entries(settings)) {
+      const normalizedValue = (value === null || value === undefined) ? '' : String(value);
       await client.query(
         'INSERT INTO settings (`key`, value) VALUES (?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value)',
-        [key, String(value)]
+        [key, normalizedValue]
       );
     }
     await client.query('COMMIT');
     res.json({ success: true });
   } catch (err) {
     await client.query('ROLLBACK');
+    console.error('[POST /api/settings] Error:', err.message);
     res.status(err.status || 400).json({ error: err.message });
   } finally {
     client.release();

@@ -11651,16 +11651,99 @@ window.commitInvoiceImport = commitInvoiceImport;
 window.exportSection = exportSection;
 
 // ---------- Company Settings & Print Invoice ----------
-function previewCompanyLogo(input) {
-    if (input.files && input.files[0]) {
+let _companyLogoProcessingPromise = null;
+
+function compressCompanyLogoFile(file) {
+    return new Promise((resolve, reject) => {
         const reader = new FileReader();
+        reader.onerror = () => reject(new Error('Gagal membaca file gambar'));
         reader.onload = function (e) {
-            document.getElementById('settings-company-logo-preview').src = e.target.result;
-            document.getElementById('settings-company-logo-preview').style.display = 'block';
-            document.getElementById('settings-company-logo-base64').value = e.target.result;
+            const rawDataUrl = e.target.result;
+            if (file.type === 'image/svg+xml' && rawDataUrl.length <= 350000) {
+                resolve(rawDataUrl);
+                return;
+            }
+
+            const img = new Image();
+            img.onerror = () => reject(new Error('File bukan gambar yang valid'));
+            img.onload = function () {
+                const maxW = 600;
+                const maxH = 400;
+                let width = img.naturalWidth || img.width || maxW;
+                let height = img.naturalHeight || img.height || maxH;
+
+                const ratio = Math.min(1, maxW / width, maxH / height);
+                width = Math.max(1, Math.round(width * ratio));
+                height = Math.max(1, Math.round(height * ratio));
+
+                const canvas = document.createElement('canvas');
+                canvas.width = width;
+                canvas.height = height;
+                const ctx = canvas.getContext('2d');
+                if (!ctx) {
+                    resolve(rawDataUrl);
+                    return;
+                }
+
+                const isJpeg = file.type === 'image/jpeg' || file.type === 'image/jpg' || /\.jpe?g$/i.test(file.name || '');
+                const renderJpeg = (quality) => {
+                    ctx.clearRect(0, 0, width, height);
+                    ctx.fillStyle = '#ffffff';
+                    ctx.fillRect(0, 0, width, height);
+                    ctx.drawImage(img, 0, 0, width, height);
+                    return canvas.toDataURL('image/jpeg', quality);
+                };
+
+                let result;
+                if (isJpeg) {
+                    result = renderJpeg(0.85);
+                    if (result.length > 350000) result = renderJpeg(0.7);
+                    if (result.length > 350000) result = renderJpeg(0.55);
+                } else {
+                    ctx.clearRect(0, 0, width, height);
+                    ctx.drawImage(img, 0, 0, width, height);
+                    result = canvas.toDataURL('image/png');
+                    if (result.length > 350000) {
+                        result = renderJpeg(0.85);
+                    }
+                }
+                resolve(result);
+            };
+            img.src = rawDataUrl;
         };
-        reader.readAsDataURL(input.files[0]);
+        reader.readAsDataURL(file);
+    });
+}
+
+function previewCompanyLogo(input) {
+    if (!input.files || !input.files[0]) return;
+    const file = input.files[0];
+    if (file.type && !file.type.startsWith('image/')) {
+        showToast('File harus berupa gambar (JPG, PNG, WebP, dll)', 'error');
+        input.value = '';
+        return;
     }
+
+    _companyLogoProcessingPromise = compressCompanyLogoFile(file)
+        .then((dataUrl) => {
+            const previewEl = document.getElementById('settings-company-logo-preview');
+            const hiddenEl = document.getElementById('settings-company-logo-base64');
+            if (previewEl) {
+                previewEl.src = dataUrl;
+                previewEl.style.display = 'block';
+            }
+            if (hiddenEl) {
+                hiddenEl.value = dataUrl;
+            }
+        })
+        .catch((err) => {
+            console.error('Logo preview error:', err);
+            showToast(err.message || 'Gagal memproses file logo', 'error');
+            input.value = '';
+        })
+        .finally(() => {
+            _companyLogoProcessingPromise = null;
+        });
 }
 
 async function loadCompanyProfile() {
@@ -11669,18 +11752,21 @@ async function loadCompanyProfile() {
         if (!res.ok) throw new Error('Failed to load settings');
         const data = await res.json();
 
-        if (data.company_name) document.getElementById('settings-company-name').value = data.company_name;
-        if (data.company_phone) document.getElementById('settings-company-phone').value = data.company_phone;
-        if (data.company_email) document.getElementById('settings-company-email').value = data.company_email;
-        if (data.company_address) document.getElementById('settings-company-address').value = data.company_address;
+        document.getElementById('settings-company-name').value = data.company_name || '';
+        document.getElementById('settings-company-phone').value = data.company_phone || '';
+        document.getElementById('settings-company-email').value = data.company_email || '';
+        document.getElementById('settings-company-address').value = data.company_address || '';
 
+        const previewEl = document.getElementById('settings-company-logo-preview');
+        const hiddenEl = document.getElementById('settings-company-logo-base64');
         if (data.company_logo) {
-            document.getElementById('settings-company-logo-preview').src = data.company_logo;
-            document.getElementById('settings-company-logo-preview').style.display = 'block';
-            document.getElementById('settings-company-logo-base64').value = data.company_logo;
+            previewEl.src = data.company_logo;
+            previewEl.style.display = 'block';
+            hiddenEl.value = data.company_logo;
         } else {
-            document.getElementById('settings-company-logo-preview').style.display = 'none';
-            document.getElementById('settings-company-logo-base64').value = '';
+            previewEl.src = '';
+            previewEl.style.display = 'none';
+            hiddenEl.value = '';
         }
     } catch (err) {
         console.error(err);
@@ -11690,26 +11776,40 @@ async function loadCompanyProfile() {
 
 async function saveCompanyProfile(e) {
     if (e) e.preventDefault();
-    const payload = {
-        company_name: document.getElementById('settings-company-name').value,
-        company_phone: document.getElementById('settings-company-phone').value,
-        company_email: document.getElementById('settings-company-email').value,
-        company_address: document.getElementById('settings-company-address').value,
-        company_logo: document.getElementById('settings-company-logo-base64').value
-    };
+    const saveBtn = document.getElementById('btn-save-company-profile');
+    if (saveBtn) saveBtn.disabled = true;
 
     try {
+        if (_companyLogoProcessingPromise) {
+            await _companyLogoProcessingPromise;
+        }
+
+        const payload = {
+            company_name: document.getElementById('settings-company-name').value,
+            company_phone: document.getElementById('settings-company-phone').value,
+            company_email: document.getElementById('settings-company-email').value,
+            company_address: document.getElementById('settings-company-address').value,
+            company_logo: document.getElementById('settings-company-logo-base64').value
+        };
+
         const res = await fetch('/api/settings', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
             body: JSON.stringify(payload)
         });
-        if (!res.ok) throw new Error('Failed to save settings');
+        if (!res.ok) {
+            const errData = await res.json().catch(() => ({}));
+            throw new Error(errData.error || 'Failed to save settings');
+        }
+        const fileInput = document.getElementById('settings-company-logo-file');
+        if (fileInput) fileInput.value = '';
         showToast('Profil bisnis berhasil disimpan', 'success');
         if (typeof loadCompanyProfile === 'function') await loadCompanyProfile();
     } catch (err) {
         console.error(err);
-        showToast('Gagal menyimpan profil bisnis', 'error');
+        showToast('Gagal menyimpan profil bisnis: ' + (err.message || 'Terjadi kesalahan'), 'error');
+    } finally {
+        if (saveBtn) saveBtn.disabled = false;
     }
 }
 

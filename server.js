@@ -630,7 +630,7 @@ pool.query(`
     { name: 'Penjualan', type: 'IN', is_system: 1 },
     { name: 'Pelunasan Piutang', type: 'IN', is_system: 1 },
     { name: 'Pembelian Stok', type: 'OUT', is_system: 1 },
-    { name: 'Penyesuaian Stok', type: 'OUT', is_system: 1 },
+    { name: 'Penyesuaian Stok', type: 'BOTH', is_system: 1 },
     { name: 'Pelunasan Hutang', type: 'OUT', is_system: 1 },
     { name: 'Gaji & Tunjangan', type: 'OUT', is_system: 0 },
     { name: 'Sewa', type: 'OUT', is_system: 0 },
@@ -1134,12 +1134,6 @@ async function recomputeHppFromDate(client, { produkIds, tanggalMulai, dryRun = 
     const master = masterMap[pid] || { id: pid, name: pid, stock: 0, cost_price: 0 };
     const masterStock = parseFloat(master.stock || 0);
 
-    const smBefore = await client.query(
-      `SELECT qty_sesudah FROM stock_moves
-       WHERE product_id = ? AND tanggal < ?
-       ORDER BY tanggal DESC, id DESC LIMIT 1`,
-      [pid, tanggalDt]
-    );
     const netAfterRes = await client.query(
       `SELECT COALESCE(SUM(qty_masuk - qty_keluar), 0) AS net_after
        FROM stock_moves
@@ -1148,24 +1142,22 @@ async function recomputeHppFromDate(client, { produkIds, tanggalMulai, dryRun = 
     );
     const netAfter = parseFloat(netAfterRes.rows[0]?.net_after || 0);
 
-    // Stok tepat sebelum tanggalMulai
-    const initialStock = smBefore.rows.length > 0
-      ? parseFloat(smBefore.rows[0].qty_sesudah || 0)
-      : (masterStock - netAfter);
+    // Stok tepat sebelum tanggalMulai (selalu mundur dari stok master agar transaksi backdated tidak membuat qty_sesudah basi)
+    const initialStock = masterStock - netAfter;
 
-    // Cari HPP terakhir sebelum tanggalMulai (PO atau Konversi Target)
+    // Cari HPP terakhir sebelum tanggalMulai (PO atau Konversi Target) — abaikan baris historis yang belum punya snapshot HPP
     const hppPoBefore = await client.query(
       `SELECT poi.hpp_after, po.date AS doc_date
        FROM purchase_order_items poi
        JOIN purchase_orders po ON po.id = poi.purchase_order_id
-       WHERE poi.product_id = ? AND po.date < ? AND po.status != 'Batal'
+       WHERE poi.product_id = ? AND po.date < ? AND po.status != 'Batal' AND poi.hpp_after IS NOT NULL
        ORDER BY po.date DESC, poi.id DESC LIMIT 1`,
       [pid, tanggalMulai]
     );
     const hppConvBefore = await client.query(
       `SELECT pc.target_hpp_after, pc.date AS doc_date
        FROM product_conversions pc
-       WHERE pc.target_product_id = ? AND pc.date < ? AND pc.status != 'cancelled'
+       WHERE pc.target_product_id = ? AND pc.date < ? AND pc.status != 'cancelled' AND pc.target_hpp_after IS NOT NULL
        ORDER BY pc.date DESC, pc.id DESC LIMIT 1`,
       [pid, tanggalMulai]
     );
@@ -2022,7 +2014,11 @@ app.get('/api/settings', authenticateToken, async (req, res) => {
   try {
     const result = await pool.query('SELECT * FROM settings');
     const settingsMap = {};
+    const isAdminRole = (req.user?.role || '').toLowerCase() === 'admin';
     result.rows.forEach(r => {
+      if (!isAdminRole && (r.key === 'saldo_awal_ekuitas' || r.key === 'modal_pemilik')) {
+        return;
+      }
       settingsMap[r.key] = r.value;
     });
     res.json(settingsMap);
@@ -2071,10 +2067,10 @@ app.get('/api/dashboard/summary', authenticateToken, async (req, res) => {
     const lowStockResult = await pool.query('SELECT id, name, stock, min_stock FROM products WHERE (is_active = 1 OR is_active IS NULL) AND stock <= min_stock ORDER BY stock ASC');
     const lowStockProducts = lowStockResult.rows;
 
-    let revenue = 0, receivables = 0, payables = 0, grossProfit = 0, unpaidCount = 0;
+    let revenue = 0, receivables = 0, payables = 0, grossProfit = 0, unpaidCount = 0, stockValue = 0;
     if (canSeePayables) {
       // Hutang ke vendor - PO yang belum selesai
-      const payablesResult = await pool.query("SELECT SUM(total - paid_amount - COALESCE(return_amount, 0)) as payables FROM purchase_orders WHERE status NOT IN ('Selesai', 'Batal', 'Cancel', 'Dibatalkan')");
+      const payablesResult = await pool.query("SELECT COALESCE(SUM(GREATEST(0, total - paid_amount - COALESCE(return_amount, 0))), 0) as payables FROM purchase_orders WHERE LOWER(COALESCE(status, '')) NOT IN ('selesai', 'batal', 'cancel', 'dibatalkan')");
       payables = parseFloat(payablesResult.rows[0]?.payables || 0);
     }
 
@@ -2084,7 +2080,7 @@ app.get('/api/dashboard/summary', authenticateToken, async (req, res) => {
       const [lastDayRes] = await mysqlPool.query('SELECT LAST_DAY(?) AS month_end', [monthStart]);
       const monthEnd = formatDateStr(lastDayRes[0]?.month_end) || todayWITA;
 
-      // Revenue (omzet bulan ini, basis DPP bersih setelah diskon & retur)
+      // Revenue (omzet bulan ini, basis DPP bersih setelah diskon & retur, exclude import outstanding)
       const invMonthRes = await pool.query(`
         SELECT
           COALESCE(SUM(si.subtotal), 0) AS kotor,
@@ -2092,6 +2088,7 @@ app.get('/api/dashboard/summary', authenticateToken, async (req, res) => {
         FROM sales_invoices si
         WHERE si.date >= ? AND si.date < DATE_ADD(?, INTERVAL 1 DAY)
           AND LOWER(COALESCE(si.status, '')) NOT IN ('batal', 'dibatalkan', 'cancel')
+          AND COALESCE(si.is_outstanding_import, 0) = 0
       `, [monthStart, monthEnd]);
       const invKotor = parseFloat(invMonthRes.rows[0]?.kotor || 0);
       const invDiskon = parseFloat(invMonthRes.rows[0]?.diskon || 0);
@@ -2105,6 +2102,7 @@ app.get('/api/dashboard/summary', authenticateToken, async (req, res) => {
         JOIN sales_invoices si ON si.id = sr.invoice_id
         WHERE sr.date >= ? AND sr.date < DATE_ADD(?, INTERVAL 1 DAY)
           AND LOWER(COALESCE(si.status, '')) NOT IN ('batal', 'dibatalkan', 'cancel')
+          AND COALESCE(si.is_outstanding_import, 0) = 0
       `, [monthStart, monthEnd]);
       const retNilai = parseFloat(retMonthRes.rows[0]?.retur_nilai || 0);
       const hppReturKembali = parseFloat(retMonthRes.rows[0]?.hpp_retur_kembali || 0);
@@ -2112,16 +2110,17 @@ app.get('/api/dashboard/summary', authenticateToken, async (req, res) => {
       revenue = invKotor - invDiskon - retNilai;
 
       // Piutang - invoice yang belum lunas
-      const receivablesResult = await pool.query("SELECT SUM(total - paid_amount - COALESCE(return_amount, 0)) as receivables FROM sales_invoices WHERE LOWER(COALESCE(status, '')) NOT IN ('lunas', 'batal', 'cancel', 'dibatalkan')");
+      const receivablesResult = await pool.query("SELECT COALESCE(SUM(GREATEST(0, total - paid_amount - COALESCE(return_amount, 0))), 0) as receivables FROM sales_invoices WHERE LOWER(COALESCE(status, '')) NOT IN ('lunas', 'batal', 'cancel', 'dibatalkan')");
       receivables = parseFloat(receivablesResult.rows[0]?.receivables || 0);
 
-      // Laba Kotor bulan ini (Penjualan Bersih DPP - HPP snapshot - retur kembali ke stok)
+      // Laba Kotor bulan ini (Penjualan Bersih DPP - HPP snapshot - retur kembali ke stok, exclude import outstanding)
       const hppResult = await pool.query(`
         SELECT COALESCE(SUM(ii.quantity * COALESCE(NULLIF(ii.hpp_satuan, 0), ii.cost_price_snapshot, 0)), 0) as hpp
         FROM invoice_items ii
         JOIN sales_invoices si ON ii.invoice_id = si.id
         WHERE si.date >= ? AND si.date < DATE_ADD(?, INTERVAL 1 DAY)
           AND LOWER(COALESCE(si.status, '')) NOT IN ('batal', 'cancel', 'dibatalkan')
+          AND COALESCE(si.is_outstanding_import, 0) = 0
       `, [monthStart, monthEnd]);
       const hpp = parseFloat(hppResult.rows[0]?.hpp || 0) - hppReturKembali;
       grossProfit = revenue - hpp;
@@ -2129,12 +2128,17 @@ app.get('/api/dashboard/summary', authenticateToken, async (req, res) => {
       // Jumlah invoice belum lunas (untuk badge piutang)
       const unpaidCountResult = await pool.query("SELECT COUNT(*) as count FROM sales_invoices WHERE LOWER(COALESCE(status, '')) NOT IN ('lunas', 'batal', 'cancel', 'dibatalkan')");
       unpaidCount = parseInt(unpaidCountResult.rows[0]?.count || 0);
+
+      if (role === 'admin') {
+        const stockValRes = await pool.query('SELECT COALESCE(SUM(stock * cost_price), 0) AS stock_val FROM products');
+        stockValue = parseFloat(stockValRes.rows[0]?.stock_val || 0);
+      }
     }
 
     let ordersToday = 0;
     if (canSeeOrders) {
-      const today = new Date().toISOString().split('T')[0];
-      const ordersTodayResult = await pool.query("SELECT COUNT(*) as count FROM sales_invoices WHERE DATE(date) = ? AND status NOT IN ('Batal', 'Cancel', 'Dibatalkan')", [today]);
+      const todayWITA = getTodayWITA();
+      const ordersTodayResult = await pool.query("SELECT COUNT(*) as count FROM sales_invoices WHERE date = ? AND LOWER(COALESCE(status, '')) NOT IN ('batal', 'cancel', 'dibatalkan') AND COALESCE(is_outstanding_import, 0) = 0", [todayWITA]);
       ordersToday = parseInt(ordersTodayResult.rows[0]?.count || 0);
     }
 
@@ -2159,9 +2163,15 @@ app.get('/api/dashboard/summary', authenticateToken, async (req, res) => {
     if (canSeeFinance) {
       responseData.revenue = revenue;
       responseData.receivables = receivables;
-      responseData.payables = payables;
       responseData.grossProfit = grossProfit;
       responseData.unpaidCount = unpaidCount;
+      if (role === 'admin') {
+        responseData.stockValue = stockValue;
+      }
+    }
+
+    if (canSeePayables) {
+      responseData.payables = payables;
     }
 
     if (canSeeOrders) {
@@ -2185,27 +2195,29 @@ app.get('/api/dashboard/summary', authenticateToken, async (req, res) => {
 app.get('/api/dashboard/sales-trend', authenticateToken, authorizeRoles('admin', 'finance', 'owner'), async (req, res) => {
   const days = parseInt(req.query.days) || 7;
   try {
+    const todayWITA = getTodayWITA();
     const query = `
       SELECT 
-        DATE(date) AS tanggal,
-        COALESCE(SUM(total), 0) AS total_penjualan,
+        DATE_FORMAT(date, '%Y-%m-%d') AS tanggal,
+        COALESCE(SUM(subtotal - COALESCE(discount, 0)), 0) AS total_penjualan,
         COUNT(*) AS jumlah_transaksi
       FROM sales_invoices
-      WHERE DATE(date) >= DATE_SUB(CURDATE(), INTERVAL ? - 1 DAY)
-        AND status NOT IN ('Dibatalkan', 'Batal', 'Cancel')
-      GROUP BY DATE(date)
-      ORDER BY DATE(date) ASC
+      WHERE date >= DATE_SUB(?, INTERVAL ? - 1 DAY)
+        AND LOWER(COALESCE(status, '')) NOT IN ('dibatalkan', 'batal', 'cancel')
+        AND COALESCE(is_outstanding_import, 0) = 0
+      GROUP BY DATE_FORMAT(date, '%Y-%m-%d')
+      ORDER BY tanggal ASC
     `;
-    const result = await pool.query(query, [days]);
+    const result = await pool.query(query, [todayWITA, days]);
 
-    // Generate dates in YYYY-MM-DD
+    // Generate dates in YYYY-MM-DD (WITA)
     const resultDates = [];
+    const [ty, tm, td] = todayWITA.split('-').map(Number);
     for (let i = days - 1; i >= 0; i--) {
-      const d = new Date();
-      d.setDate(d.getDate() - i);
-      const y = d.getFullYear();
-      const m = String(d.getMonth() + 1).padStart(2, '0');
-      const dateVal = String(d.getDate()).padStart(2, '0');
+      const d = new Date(Date.UTC(ty, tm - 1, td - i));
+      const y = d.getUTCFullYear();
+      const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+      const dateVal = String(d.getUTCDate()).padStart(2, '0');
       resultDates.push(`${y}-${m}-${dateVal}`);
     }
 
@@ -2246,6 +2258,7 @@ app.get('/api/dashboard/sales-trend', authenticateToken, authorizeRoles('admin',
 app.get('/api/dashboard/sales-composition', authenticateToken, authorizeRoles('admin', 'finance', 'owner'), async (req, res) => {
   const days = parseInt(req.query.days) || 30;
   try {
+    const todayWITA = getTodayWITA();
     // MySQL: compute total first, then calculate percentages
     const rawQuery = `
       SELECT 
@@ -2255,12 +2268,13 @@ app.get('/api/dashboard/sales-composition', authenticateToken, authorizeRoles('a
       JOIN products p ON p.id = ii.product_id
       JOIN product_categories pc ON pc.id = p.category_id
       JOIN sales_invoices si ON si.id = ii.invoice_id
-      WHERE DATE(si.date) >= DATE_SUB(CURDATE(), INTERVAL ? - 1 DAY)
-        AND si.status NOT IN ('Dibatalkan', 'Batal', 'Cancel')
+      WHERE si.date >= DATE_SUB(?, INTERVAL ? - 1 DAY)
+        AND LOWER(COALESCE(si.status, '')) NOT IN ('dibatalkan', 'batal', 'cancel')
+        AND COALESCE(si.is_outstanding_import, 0) = 0
       GROUP BY pc.name
       ORDER BY total_nilai DESC
     `;
-    const result = await pool.query(rawQuery, [days]);
+    const result = await pool.query(rawQuery, [todayWITA, days]);
     const grandTotal = result.rows.reduce((s, r) => s + parseFloat(r.total_nilai || 0), 0);
     const finalData = result.rows.map(row => ({
       kategori: row.kategori,
@@ -2605,12 +2619,20 @@ app.patch('/api/products/:id/status', authenticateToken, authorizeRoles('admin',
   const { id } = req.params;
   const { is_active } = req.body;
   try {
+    const prodInfo = await pool.query('SELECT name, stock FROM products WHERE id = ?', [id]);
+    if (prodInfo.rows.length === 0) {
+      return res.status(404).json({ error: 'Produk tidak ditemukan' });
+    }
     const activeVal = (is_active === 1 || is_active === true || is_active === '1') ? 1 : 0;
     const result = await pool.query('UPDATE products SET is_active = ? WHERE id = ?', [activeVal, id]);
     if (result.rowCount === 0) {
       return res.status(404).json({ error: 'Produk tidak ditemukan' });
     }
-    res.json({ success: true, is_active: activeVal, message: `Produk berhasil ${activeVal ? 'diaktifkan' : 'dinonaktifkan'}` });
+    const curStock = parseFloat(prodInfo.rows[0].stock || 0);
+    const warning = (!activeVal && curStock !== 0)
+      ? `Perhatian: Produk "${prodInfo.rows[0].name}" masih memiliki sisa stok ${curStock}. Nilai persediaan tetap tercatat di Neraca hingga dilakukan opname ke 0.`
+      : null;
+    res.json({ success: true, is_active: activeVal, warning, message: `Produk berhasil ${activeVal ? 'diaktifkan' : 'dinonaktifkan'}` });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -2640,29 +2662,29 @@ app.post('/api/stock-adjust', authenticateToken, authorizeRoles('admin', 'gudang
 
     await client.query('UPDATE products SET stock = $1 WHERE id = $2', [newStock, product_id]);
 
-    // Tentukan tipe dan jumlah berdasarkan selisih stok
+    // Tentukan tipe dan nilai penyesuaian stok (NON-KAS: dicatat di stock_adjustments, BUKAN cash_transactions)
     const diff = newStock - oldStock;
     const txType = diff >= 0 ? 'IN' : 'OUT';
-    const amount = Math.abs(diff) * costPrice;
+    const qty = Math.abs(diff);
+    const amount = Math.round(qty * costPrice * 100) / 100;
     const keterangan = diff > 0 ? 'tambah banyak' : diff < 0 ? 'Menyusut' : 'tidak berubah';
 
-    const ctPrefix = await getSetting('prefix_cash_transaction', 'CT');
-    const ctId = await generateNextId(client, 'cash_transactions', ctPrefix);
-    const ctDate = new Date().toISOString().split('T')[0];
+    const adjId = 'ADJ-' + Date.now() + '-' + Math.floor(Math.random() * 1000);
+    const adjDate = getTodayWITA();
     const desc = `Stock Opname: [${product_id}] ${productName} | Sebelum: ${oldStock} → Sesudah: ${newStock} | ${keterangan}${note ? ' | ' + note : ''}`;
     const userId = req.user.id;
 
     await client.query(
-      'INSERT INTO cash_transactions (id, date, type, category, description, amount, method, user_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)',
-      [ctId, ctDate, txType, 'Penyesuaian Stok', desc, amount, 'Stock Opname', userId]
+      'INSERT INTO stock_adjustments (id, product_id, type, quantity, cost_price_snapshot, total_value, reason, adjustment_date, user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [adjId, product_id, txType, qty, costPrice, amount, desc, adjDate, userId]
     );
     await recordStockMove(client, {
       product_id: product_id,
-      tanggal: ctDate ? ctDate + ' 12:00:00' : null,
+      tanggal: adjDate ? adjDate + ' 12:00:00' : null,
       tipe: 'opname',
       ref_type: 'stock_adjustment',
-      ref_id: ctId,
-      ref_no: ctId,
+      ref_id: adjId,
+      ref_no: adjId,
       qty_masuk: diff > 0 ? diff : 0,
       qty_keluar: diff < 0 ? Math.abs(diff) : 0,
       qty_sebelum: oldStock,
@@ -2671,7 +2693,7 @@ app.post('/api/stock-adjust', authenticateToken, authorizeRoles('admin', 'gudang
       created_by: userId
     });
     await client.query('COMMIT');
-    res.json({ success: true, old_stock: oldStock, new_stock: newStock, type: txType, amount });
+    res.json({ success: true, id: adjId, old_stock: oldStock, new_stock: newStock, type: txType, amount });
   } catch (err) {
     await client.query('ROLLBACK');
     res.status(500).json({ error: err.message });
@@ -2691,9 +2713,9 @@ const CUSTOMER_SELECT_SQL = `
     pl.kode AS pricelist_kode,
     pt.name AS tipe_pembayaran_name,
     pt.name AS payment_type_name,
-    COALESCE(SUM(CASE WHEN si.status NOT IN ('Batal', 'Cancel', 'Dibatalkan') THEN si.total ELSE 0 END), 0) AS total_belanja,
-    COALESCE(SUM(CASE WHEN si.status NOT IN ('Lunas','Batal','Cancel','Dibatalkan') THEN si.total - si.paid_amount ELSE 0 END), 0) AS total_piutang_berjalan,
-    c.credit_lmt - COALESCE(SUM(CASE WHEN si.status NOT IN ('Lunas','Batal','Cancel','Dibatalkan') THEN si.total - si.paid_amount ELSE 0 END), 0) AS sisa_limit_piutang
+    COALESCE(SUM(CASE WHEN LOWER(COALESCE(si.status, '')) NOT IN ('batal', 'cancel', 'dibatalkan') THEN si.total ELSE 0 END), 0) AS total_belanja,
+    COALESCE(SUM(CASE WHEN LOWER(COALESCE(si.status, '')) NOT IN ('lunas','batal','cancel','dibatalkan') THEN GREATEST(0, si.total - si.paid_amount - COALESCE(si.return_amount, 0)) ELSE 0 END), 0) AS total_piutang_berjalan,
+    c.credit_lmt - COALESCE(SUM(CASE WHEN LOWER(COALESCE(si.status, '')) NOT IN ('lunas','batal','cancel','dibatalkan') THEN GREATEST(0, si.total - si.paid_amount - COALESCE(si.return_amount, 0)) ELSE 0 END), 0) AS sisa_limit_piutang
   FROM customers c
   LEFT JOIN customer_categories cc ON c.customer_category_id = cc.id
   LEFT JOIN pricelists pl ON c.pricelist_id = pl.id
@@ -3494,9 +3516,9 @@ app.get('/api/vendors', authenticateToken, authorizeRoles('admin', 'gudang', 'fi
       LEFT JOIN (
         SELECT vendor_id,
           SUM(total) AS total_purchases,
-          SUM(GREATEST(total - paid_amount, 0)) AS outstanding_debt
+          SUM(GREATEST(total - paid_amount - COALESCE(return_amount, 0), 0)) AS outstanding_debt
         FROM purchase_orders
-        WHERE status != 'Batal'
+        WHERE LOWER(COALESCE(status, '')) NOT IN ('batal', 'cancel', 'dibatalkan')
         GROUP BY vendor_id
       ) po_agg ON po_agg.vendor_id = v.id
       ${whereClause}
@@ -3595,7 +3617,7 @@ app.get('/api/invoices', authenticateToken, authorizeRoles('admin', 'kasir', 'fi
     const whereClause = whereConditions.length > 0 ? 'WHERE ' + whereConditions.join(' AND ') : '';
 
     const isAdminUser = (req.user?.role || '').toLowerCase() === 'admin';
-    const todayStr = formatDateStr(new Date());
+    const todayStr = getTodayWITA();
     const mapInvoiceRow = (r) => {
       const total = parseFloat(r.total || 0);
       const paid = parseFloat(r.paid_amount || 0);
@@ -4077,7 +4099,7 @@ app.post('/api/invoices/manual', authenticateToken, authorizeRoles('admin', 'kas
     return res.status(400).json({ error: 'Nomor invoice wajib diisi' });
   }
 
-  const status = 'Belum Bayar';
+  const status = 'Belum Lunas';
   const insertQuery = 'INSERT INTO sales_invoices (id, date, customer_id, subtotal, total, paid_amount, payment_type_id, due_date, status, user_id, is_outstanding_import) VALUES ($1, $2, $3, $4, $5, 0, $6, $7, $8, $9, 1)';
 
   try {
@@ -4106,7 +4128,7 @@ app.post('/api/invoices/import-outstanding', authenticateToken, authorizeRoles('
   }
 
   const userId = req.user.id;
-  const todayStr = formatDateStr(new Date());
+  const todayStr = getTodayWITA();
 
   const client = await pool.connect();
   try {
@@ -4299,7 +4321,7 @@ async function recordInvoicePayment({ invoiceId, amount, paymentDate, paymentMet
     throw err;
   }
 
-  const todayStr = formatDateStr(new Date());
+  const todayStr = getTodayWITA();
   const payDate = paymentDate ? formatDateStr(paymentDate) : todayStr;
   if (payDate > todayStr) {
     const err = new Error('Tanggal pembayaran tidak boleh di masa depan');
@@ -4449,7 +4471,7 @@ async function recordPurchaseOrderPayment({ poId, amount, paymentDate, paymentMe
     throw err;
   }
 
-  const todayStr = formatDateStr(new Date());
+  const todayStr = getTodayWITA();
   const payDate = paymentDate ? formatDateStr(paymentDate) : todayStr;
   if (payDate > todayStr) {
     const err = new Error('Tanggal pembayaran tidak boleh di masa depan');
@@ -4577,13 +4599,14 @@ async function recordPurchaseOrderPayment({ poId, amount, paymentDate, paymentMe
 
 app.get('/api/finance/receivables/by-customer', authenticateToken, authorizeRoles('admin', 'finance'), async (req, res) => {
   try {
+    const todayWITA = getTodayWITA();
     const resRows = await pool.query(`
       SELECT
         COALESCE(si.customer_id, '') AS customer_id,
         COALESCE(c.name, 'Tanpa Pelanggan') AS customer_name,
         COUNT(*) AS invoice_count,
         COALESCE(SUM(GREATEST(0, si.total - si.paid_amount - COALESCE(si.return_amount, 0))), 0) AS total_piutang,
-        SUM(CASE WHEN GREATEST(0, si.total - si.paid_amount - COALESCE(si.return_amount, 0)) > 0 AND si.due_date IS NOT NULL AND si.due_date < CURDATE() THEN 1 ELSE 0 END) AS overdue_count,
+        SUM(CASE WHEN GREATEST(0, si.total - si.paid_amount - COALESCE(si.return_amount, 0)) > 0 AND si.due_date IS NOT NULL AND si.due_date < ? THEN 1 ELSE 0 END) AS overdue_count,
         MIN(si.due_date) AS earliest_due_date
       FROM sales_invoices si
       LEFT JOIN customers c ON c.id = si.customer_id
@@ -4591,7 +4614,7 @@ app.get('/api/finance/receivables/by-customer', authenticateToken, authorizeRole
         AND GREATEST(0, si.total - si.paid_amount - COALESCE(si.return_amount, 0)) > 0
       GROUP BY si.customer_id, c.name
       ORDER BY total_piutang DESC
-    `);
+    `, [todayWITA]);
 
     const rows = (resRows.rows || []).map(r => ({
       customerId: r.customer_id || '',
@@ -4682,12 +4705,14 @@ function buildReceivablesFilterSql(rawFilters = {}) {
 
   const whereConditions = [...baseConditions, ...sharedConditions];
   const params = [...sharedParams];
+  const todayWITA = getTodayWITA();
 
   const statusVal = String(status || '').trim();
   if (statusVal && statusVal !== 'all') {
     const qStatus = statusVal.toLowerCase();
     if (qStatus === 'overdue') {
-      whereConditions.push('(si.total - si.paid_amount) > 0 AND si.due_date IS NOT NULL AND si.due_date < CURDATE()');
+      whereConditions.push("LOWER(COALESCE(si.status, '')) NOT IN ('lunas', 'batal', 'cancel', 'dibatalkan') AND (si.total - si.paid_amount - COALESCE(si.return_amount, 0)) > 0 AND si.due_date IS NOT NULL AND si.due_date < ?");
+      params.push(todayWITA);
     } else if (qStatus.includes('belum')) {
       whereConditions.push('LOWER(si.status) LIKE ?');
       params.push('%belum%');
@@ -4699,12 +4724,12 @@ function buildReceivablesFilterSql(rawFilters = {}) {
       params.push('lunas');
     }
   } else {
-    whereConditions.push("si.status NOT IN ('Lunas', 'Batal', 'Cancel', 'Dibatalkan')");
+    whereConditions.push("LOWER(COALESCE(si.status, '')) NOT IN ('lunas', 'batal', 'cancel', 'dibatalkan')");
   }
 
-  // Summary query is calculated from active (non-Lunas, non-Batal) piutang matching search, date ranges & payment type
-  const summaryWhereConditions = ["si.status NOT IN ('Lunas', 'Batal', 'Cancel', 'Dibatalkan')", ...sharedConditions];
-  const summaryParams = [...sharedParams];
+  // Summary follows the active filter (including status!) over the full filtered dataset
+  const summaryWhereConditions = [...whereConditions];
+  const summaryParams = [...params];
 
   return {
     whereClause: 'WHERE ' + whereConditions.join(' AND '),
@@ -4727,7 +4752,7 @@ app.get('/api/finance/receivables', authenticateToken, authorizeRoles('admin', '
   try {
     const { page, limit: limitQ, paginate, all } = req.query;
     const isPaginated = (page !== undefined || paginate === 'true') && all !== 'true' && limitQ !== 'all';
-    const todayStr = formatDateStr(new Date());
+    const todayStr = getTodayWITA();
 
     const { whereClause, params, summaryWhereClause, summaryParams } = buildReceivablesFilterSql(req.query);
 
@@ -4769,12 +4794,12 @@ app.get('/api/finance/receivables', authenticateToken, authorizeRoles('admin', '
       const limitNum = Math.min(80, Math.max(1, parseInt(limitQ) || 80));
       const offset = (pageNum - 1) * limitNum;
 
-      // Summary query
+      // Summary query (mengurangi return_amount & mengikuti filter aktif)
       const summarySql = `
         SELECT 
-          COALESCE(SUM(si.total - si.paid_amount), 0) AS total_piutang,
-          COALESCE(SUM(CASE WHEN LOWER(si.status) LIKE '%belum%' THEN si.total ELSE 0 END), 0) AS belum_bayar,
-          COALESCE(SUM(CASE WHEN LOWER(si.status) = 'sebagian' THEN si.total - si.paid_amount ELSE 0 END), 0) AS sebagian
+          COALESCE(SUM(CASE WHEN LOWER(COALESCE(si.status, '')) NOT IN ('lunas', 'batal', 'cancel', 'dibatalkan') THEN GREATEST(0, si.total - si.paid_amount - COALESCE(si.return_amount, 0)) ELSE 0 END), 0) AS total_piutang,
+          COALESCE(SUM(CASE WHEN LOWER(si.status) LIKE '%belum%' THEN GREATEST(0, si.total - si.paid_amount - COALESCE(si.return_amount, 0)) ELSE 0 END), 0) AS belum_bayar,
+          COALESCE(SUM(CASE WHEN LOWER(si.status) = 'sebagian' THEN GREATEST(0, si.total - si.paid_amount - COALESCE(si.return_amount, 0)) ELSE 0 END), 0) AS sebagian
         FROM sales_invoices si
         LEFT JOIN customers c ON si.customer_id = c.id
         ${summaryWhereClause}
@@ -4953,7 +4978,7 @@ app.post('/api/finance/receivables/export-pdf', authenticateToken, authorizeRole
     if (hasIds) {
       const placeholders = ids.map(() => '?').join(',');
       const sql = `
-        SELECT si.id, si.date, si.due_date, si.total, si.paid_amount, si.status,
+        SELECT si.id, si.date, si.due_date, si.total, si.paid_amount, COALESCE(si.return_amount, 0) AS return_amount, si.status,
                c.name AS customer_name, c.phone AS customer_phone,
                pt.name AS payment_type_name
         FROM sales_invoices si
@@ -4969,7 +4994,7 @@ app.post('/api/finance/receivables/export-pdf', authenticateToken, authorizeRole
       }
     } else {
       const sql = `
-        SELECT si.id, si.date, si.due_date, si.total, si.paid_amount, si.status,
+        SELECT si.id, si.date, si.due_date, si.total, si.paid_amount, COALESCE(si.return_amount, 0) AS return_amount, si.status,
                c.name AS customer_name, c.phone AS customer_phone,
                pt.name AS payment_type_name
         FROM sales_invoices si
@@ -5125,7 +5150,8 @@ app.post('/api/finance/receivables/export-pdf', authenticateToken, authorizeRole
           const item = items[i];
           const tot = parseFloat(item.total) || 0;
           const pd = parseFloat(item.paid_amount) || 0;
-          const rem = Math.max(0, tot - pd);
+          const retAmt = parseFloat(item.return_amount || 0);
+          const rem = Math.max(0, tot - pd - retAmt);
 
           subTotal += tot;
           subPaid += pd;
@@ -5275,12 +5301,13 @@ app.get('/api/invoices/:id/payments', authenticateToken, authorizeRoles('admin',
       ORDER BY sip.id ASC
     `, [id]);
 
-    const todayStr = formatDateStr(new Date());
+    const todayStr = getTodayWITA();
     const total = parseFloat(inv.total || 0);
     const activePayments = payRes.rows.filter(p => p.status === 'active');
     const totalPaidFromPayments = activePayments.reduce((s, p) => s + parseFloat(p.amount), 0);
     const totalPaid = payRes.rows.length > 0 ? totalPaidFromPayments : parseFloat(inv.paid_amount || 0);
-    const sisa = Math.max(0, total - totalPaid);
+    const returnAmount = parseFloat(inv.return_amount || 0);
+    const sisa = Math.max(0, total - totalPaid - returnAmount);
     const dueDateStr = formatDateStr(inv.due_date);
     const isOverdue = sisa > 0 && Boolean(dueDateStr) && dueDateStr < todayStr;
 
@@ -5482,6 +5509,8 @@ app.post('/api/invoices/:id/payments/:paymentId/void', authenticateToken, author
 
     await addColIfMissing('sales_invoices', 'paid_date', 'DATE DEFAULT NULL');
     await addColIfMissing('sales_invoices', 'is_outstanding_import', 'TINYINT(1) NOT NULL DEFAULT 0');
+    await addColIfMissing('stock_adjustments', 'cost_price_snapshot', 'DECIMAL(20,4) NOT NULL DEFAULT 0');
+    await addColIfMissing('stock_adjustments', 'total_value', 'DECIMAL(20,4) NOT NULL DEFAULT 0');
 
     // Ensure hpp_satuan & hpp_estimasi columns on invoice_items + indexes on sales_invoices
     const [hppSatCols] = await mysqlPool.query("SHOW COLUMNS FROM invoice_items LIKE 'hpp_satuan'");
@@ -5674,11 +5703,23 @@ app.post('/api/invoices/:id/payments/:paymentId/void', authenticateToken, author
 
 app.get(['/api/finance/cash-flow', '/api/finance/cashflow'], authenticateToken, authorizeRoles('admin', 'finance'), async (req, res) => {
   try {
-    const { page, limit: limitQ, type, category, search, q, paginate, all } = req.query;
+    const { page, limit: limitQ, type, category, search, q, paginate, all, from, to } = req.query;
     const isPaginated = (page !== undefined || paginate === 'true') && all !== 'true' && limitQ !== 'all';
 
-    const whereConditions = [];
+    // Selalu kecualikan entri non-kas 'Penyesuaian Stok' agar Arus Kas hanya mencerminkan kas riil
+    const whereConditions = ["COALESCE(ct.category, '') <> 'Penyesuaian Stok'"];
     const params = [];
+
+    const fromDate = sanitizeDateParam(from);
+    const toDate = sanitizeDateParam(to);
+    if (fromDate) {
+      whereConditions.push('ct.date >= ?');
+      params.push(fromDate);
+    }
+    if (toDate) {
+      whereConditions.push('ct.date < DATE_ADD(?, INTERVAL 1 DAY)');
+      params.push(toDate);
+    }
 
     if (type && type !== 'all') {
       whereConditions.push('UPPER(ct.type) = ?');
@@ -5697,7 +5738,7 @@ app.get(['/api/finance/cash-flow', '/api/finance/cashflow'], authenticateToken, 
       params.push(pattern, pattern);
     }
 
-    const whereClause = whereConditions.length > 0 ? 'WHERE ' + whereConditions.join(' AND ') : '';
+    const whereClause = 'WHERE ' + whereConditions.join(' AND ');
 
     const mapCashRow = (r) => ({
       id: r.id,
@@ -5720,6 +5761,20 @@ app.get(['/api/finance/cash-flow', '/api/finance/cashflow'], authenticateToken, 
       const limitNum = Math.min(80, Math.max(1, parseInt(limitQ) || 80));
       const offset = (pageNum - 1) * limitNum;
 
+      // Opening balance if date range 'from' is supplied
+      let openingBalance = 0;
+      if (fromDate) {
+        const openRes = await pool.query(`
+          SELECT
+            COALESCE(SUM(CASE WHEN ct.type = 'IN' THEN ct.amount ELSE -ct.amount END), 0) AS opening_bal
+          FROM cash_transactions ct
+          WHERE COALESCE(ct.category, '') <> 'Penyesuaian Stok'
+            AND (ct.status IS NULL OR ct.status = 'active')
+            AND ct.date < ?
+        `, [fromDate]);
+        openingBalance = parseFloat(openRes.rows[0]?.opening_bal || 0);
+      }
+
       // Header summary calculated from ALL active transactions matching filter
       const summarySql = `
         SELECT 
@@ -5733,24 +5788,26 @@ app.get(['/api/finance/cash-flow', '/api/finance/cashflow'], authenticateToken, 
       const totalIn = parseFloat(sumRow.total_in || 0);
       const totalOut = parseFloat(sumRow.total_out || 0);
       const net = totalIn - totalOut;
+      const closingBalance = openingBalance + net;
 
       const countSql = `SELECT COUNT(*) AS total FROM cash_transactions ct ${whereClause}`;
       const countRes = await pool.query(countSql, params);
       const total = parseInt(countRes.rows[0]?.total || 0);
 
-      // Running balance using MariaDB Window Function
+      // Running balance using MariaDB Window Function (hanya kas riil aktif)
       const dataSql = `
         SELECT * FROM (
           SELECT 
             ct.*,
             SUM(
               CASE 
-                WHEN (ct.status IS NULL OR ct.status = 'active') 
+                WHEN (ct.status IS NULL OR ct.status = 'active') AND COALESCE(ct.category, '') <> 'Penyesuaian Stok'
                 THEN (CASE WHEN ct.type = 'IN' THEN ct.amount ELSE -ct.amount END) 
                 ELSE 0 
               END
             ) OVER (ORDER BY ct.date ASC, ct.id ASC) AS running_balance
           FROM cash_transactions ct
+          WHERE COALESCE(ct.category, '') <> 'Penyesuaian Stok'
         ) t
         ${whereClause.replace(/\bct\./g, 't.')}
         ORDER BY t.date DESC, t.id DESC
@@ -5767,18 +5824,36 @@ app.get(['/api/finance/cash-flow', '/api/finance/cashflow'], authenticateToken, 
           totalPages: Math.ceil(total / limitNum) || 1
         },
         summary: {
+          openingBalance,
+          opening_balance: openingBalance,
           totalIn,
           totalOut,
-          net
+          total_in: totalIn,
+          total_out: totalOut,
+          net,
+          closingBalance,
+          closing_balance: closingBalance
         }
       });
     }
 
-    // Unpaginated fallback
+    // Unpaginated fallback (include running_balance)
     const result = await pool.query(`
-      SELECT * FROM cash_transactions ct
-      ${whereClause}
-      ORDER BY ct.date DESC, ct.id DESC
+      SELECT * FROM (
+        SELECT
+          ct.*,
+          SUM(
+            CASE
+              WHEN (ct.status IS NULL OR ct.status = 'active') AND COALESCE(ct.category, '') <> 'Penyesuaian Stok'
+              THEN (CASE WHEN ct.type = 'IN' THEN ct.amount ELSE -ct.amount END)
+              ELSE 0
+            END
+          ) OVER (ORDER BY ct.date ASC, ct.id ASC) AS running_balance
+        FROM cash_transactions ct
+        WHERE COALESCE(ct.category, '') <> 'Penyesuaian Stok'
+      ) t
+      ${whereClause.replace(/\bct\./g, 't.')}
+      ORDER BY t.date DESC, t.id DESC
     `, params);
     return res.json(result.rows.map(mapCashRow));
   } catch (err) {
@@ -5795,7 +5870,7 @@ app.post('/api/finance/cash-flow', authenticateToken, authorizeRoles('admin', 'f
   try {
     const ctPrefix = await getSetting('prefix_cash_transaction', 'CT');
     const ctId = await generateNextId(pool, 'cash_transactions', ctPrefix);
-    const ctDate = date || new Date().toISOString().split('T')[0];
+    const ctDate = sanitizeDateParam(date) || getTodayWITA();
     await pool.query(
       `INSERT INTO cash_transactions (id, date, type, category, description, amount, method, status, user_id)
        VALUES ($1, $2, $3, $4, $5, $6, $7, 'active', $8)`,
@@ -5932,8 +6007,21 @@ app.patch('/api/finance/cash-flow/:id/cancel', authenticateToken, authorizeRoles
   }
 });
 
-// --- Shared Sales & Profit Report Helpers (Basis DPP, Exclude Cancel, Snapshot HPP + Retur) ---
+// --- Shared Sales & Profit Report Helpers (Basis DPP, Exclude Cancel & Import Outstanding, Snapshot HPP + Retur) ---
 const ACTIVE_INV_STATUS_PREDICATE = "LOWER(COALESCE(si.status, '')) NOT IN ('batal', 'dibatalkan', 'cancel')";
+const NON_IMPORT_INV_PREDICATE = "COALESCE(si.is_outstanding_import, 0) = 0";
+const NON_PL_CASH_CATEGORIES = [
+  'Penjualan',
+  'Pelunasan Piutang',
+  'Pembelian Stok',
+  'Penyesuaian Stok',
+  'Pelunasan Hutang',
+  'Pembelian Aset',
+  'Prive Pemilik',
+  'Pinjaman Masuk',
+  'Setoran Modal',
+  'Transfer Antar Kas/Bank'
+];
 const ITEM_HPP_EXPR = "COALESCE(NULLIF(ii.hpp_satuan, 0), ii.cost_price_snapshot, 0)";
 const RET_ITEM_HPP_EXPR = "COALESCE(NULLIF(sri.cost_price_snapshot, 0), 0)";
 const RET_DPP_ITEM_EXPR = "sri.subtotal * (1 - CASE WHEN si.subtotal > 0 THEN LEAST(1, GREATEST(0, COALESCE(si.discount, 0) / si.subtotal)) ELSE 0 END)";
@@ -5977,7 +6065,7 @@ function validateSalesReportParams({ from, to, group = 'invoice' }) {
 }
 
 function buildSalesReportFilterSql({ customer_id, payment_type_id, status }) {
-  const conds = [ACTIVE_INV_STATUS_PREDICATE];
+  const conds = [ACTIVE_INV_STATUS_PREDICATE, NON_IMPORT_INV_PREDICATE];
   const params = [];
   if (customer_id && customer_id !== 'all') {
     conds.push('si.customer_id = ?');
@@ -6228,7 +6316,7 @@ async function computeGroupedSalesReport(clientOrPool, { group, from, to, custom
   const total = parseInt(countRes.rows[0]?.total || 0, 10);
 
   const limitClause = all ? '' : 'LIMIT ? OFFSET ?';
-  const queryParams = all ? [...invParams] : [...invParams, limitNum, offset];
+  const queryParams = all ? [from, to, ...invParams] : [from, to, ...invParams, limitNum, offset];
 
   const dataRes = await clientOrPool.query(`
     SELECT
@@ -6267,7 +6355,7 @@ async function computeGroupedSalesReport(clientOrPool, { group, from, to, custom
       FROM sales_return_items sri
       JOIN sales_returns sr ON sr.id = sri.return_id
       JOIN sales_invoices si_ret ON si_ret.id = sr.invoice_id
-      -- Per Invoice: tampilkan semua retur untuk invoice itu, tanpa filter tanggal retur
+      WHERE sr.date >= ? AND sr.date < DATE_ADD(?, INTERVAL 1 DAY)
       GROUP BY sr.invoice_id
     ) ret_agg ON ret_agg.invoice_id = si.id
     WHERE ${invWhere}
@@ -6714,6 +6802,125 @@ app.get('/api/laporan/penjualan/export-pdf', authenticateToken, authorizeRoles('
   }
 });
 
+async function computeProfitLossPeriod(clientOrPool, { start_date, end_date }) {
+  const salesSummary = await computeSalesSummary(clientOrPool, { from: start_date, to: end_date });
+  const penjualanKotor = salesSummary.penjualan_kotor;
+  const diskon = salesSummary.diskon;
+  const retur = salesSummary.retur;
+  const penjualanBersih = salesSummary.penjualan_bersih;
+  const hpp = salesSummary.hpp;
+  const hppReturRusak = salesSummary.hpp_retur_rusak;
+  const labaKotor = salesSummary.laba_kotor;
+
+  const nonPlPlaceholders = NON_PL_CASH_CATEGORIES.map(() => '?').join(', ');
+
+  // 3. BEBAN OPERASIONAL (hanya kas OUT manual yang benar-benar beban usaha)
+  const resBeban = await clientOrPool.query(`
+    SELECT ct.category, COALESCE(SUM(ct.amount), 0) AS total
+    FROM cash_transactions ct
+    WHERE ct.type = 'OUT'
+      AND (ct.status IS NULL OR ct.status != 'cancelled')
+      AND ct.invoice_id IS NULL
+      AND ct.purchase_order_id IS NULL
+      AND ct.date >= ? AND ct.date < DATE_ADD(?, INTERVAL 1 DAY)
+      AND ct.category NOT IN (${nonPlPlaceholders})
+      AND ct.category NOT IN (
+        SELECT name FROM cash_categories WHERE is_system = 1 AND (type = 'OUT' OR type = 'BOTH')
+      )
+    GROUP BY ct.category
+  `, [start_date, end_date, ...NON_PL_CASH_CATEGORIES]);
+
+  // 3b. BEBAN FEE CUSTOMER — sourced from invoice_items.customer_fee (tidak termasuk import outstanding)
+  const resFee = await clientOrPool.query(`
+    SELECT COALESCE(SUM(ii.customer_fee), 0) AS total_fee
+    FROM invoice_items ii
+    JOIN sales_invoices si ON si.id = ii.invoice_id
+    WHERE si.date >= ? AND si.date < DATE_ADD(?, INTERVAL 1 DAY)
+      AND ${ACTIVE_INV_STATUS_PREDICATE}
+      AND ${NON_IMPORT_INV_PREDICATE}
+  `, [start_date, end_date]);
+  const bebanFeeCustomer = parseFloat(resFee.rows[0]?.total_fee || 0);
+
+  const rincianBeban = resBeban.rows.map(r => ({
+    category: r.category,
+    total: parseFloat(r.total)
+  }));
+  const totalBebanOperasional = rincianBeban.reduce((sum, item) => sum + item.total, 0) + bebanFeeCustomer;
+  const labaOperasional = labaKotor - totalBebanOperasional;
+
+  // 4. PENYESUAIAN STOK (dari stock_adjustments + fallback legacy cash_transactions Penyesuaian Stok yang belum dimigrasi)
+  const [resAdjStok, resLegacyCtStok] = await Promise.all([
+    clientOrPool.query(`
+      SELECT sa.type, COALESCE(SUM(COALESCE(NULLIF(sa.total_value, 0), sa.quantity * COALESCE(NULLIF(sa.cost_price_snapshot, 0), p.cost_price, 0))), 0) AS total
+      FROM stock_adjustments sa
+      LEFT JOIN products p ON p.id = sa.product_id
+      WHERE sa.adjustment_date >= ? AND sa.adjustment_date < DATE_ADD(?, INTERVAL 1 DAY)
+      GROUP BY sa.type
+    `, [start_date, end_date]),
+    clientOrPool.query(`
+      SELECT type, COALESCE(SUM(amount), 0) AS total
+      FROM cash_transactions
+      WHERE category = 'Penyesuaian Stok'
+        AND (status IS NULL OR status != 'cancelled')
+        AND date >= ? AND date < DATE_ADD(?, INTERVAL 1 DAY)
+      GROUP BY type
+    `, [start_date, end_date])
+  ]);
+
+  let penyesuaianStokMasuk = 0;
+  let penyesuaianStokKeluar = 0;
+  for (const r of [...resAdjStok.rows, ...resLegacyCtStok.rows]) {
+    if (r.type === 'IN') penyesuaianStokMasuk += parseFloat(r.total || 0);
+    if (r.type === 'OUT') penyesuaianStokKeluar += parseFloat(r.total || 0);
+  }
+  const netPenyesuaianStok = penyesuaianStokMasuk - penyesuaianStokKeluar;
+
+  // 5. PENDAPATAN LAIN-LAIN (kecualikan system, invoice/PO linked, Penyesuaian Stok, Setoran Modal, Pinjaman, Transfer)
+  const resLain = await clientOrPool.query(`
+    SELECT COALESCE(SUM(ct.amount), 0) AS total
+    FROM cash_transactions ct
+    WHERE ct.type = 'IN'
+      AND (ct.status IS NULL OR ct.status != 'cancelled')
+      AND ct.invoice_id IS NULL
+      AND ct.purchase_order_id IS NULL
+      AND ct.date >= ? AND ct.date < DATE_ADD(?, INTERVAL 1 DAY)
+      AND ct.category NOT IN (${nonPlPlaceholders})
+      AND ct.category NOT IN (
+        SELECT name FROM cash_categories WHERE is_system = 1 AND (type = 'IN' OR type = 'BOTH')
+      )
+  `, [start_date, end_date, ...NON_PL_CASH_CATEGORIES]);
+  const pendapatanLain = parseFloat(resLain.rows[0]?.total || 0);
+
+  const labaBersih = labaOperasional + netPenyesuaianStok + pendapatanLain;
+
+  return {
+    pendapatan: {
+      kotor: penjualanKotor,
+      diskon,
+      retur,
+      returDanDiskon: diskon + retur,
+      bersih: penjualanBersih
+    },
+    hpp,
+    hppReturRusak,
+    labaKotor,
+    marginPersen: salesSummary.margin_pct,
+    operasional: {
+      rincian: rincianBeban,
+      total: totalBebanOperasional,
+      bebanFeeCustomer
+    },
+    labaOperasional,
+    penyesuaian_stok: {
+      masuk: penyesuaianStokMasuk,
+      keluar: penyesuaianStokKeluar,
+      net: netPenyesuaianStok
+    },
+    pendapatanLain,
+    labaBersih
+  };
+}
+
 // --- Laba Rugi Endpoint ---
 app.get('/api/laporan/laba-rugi', authenticateToken, authorizeRoles('admin', 'finance'), async (req, res) => {
   const bulan = parseInt(req.query.bulan, 10);
@@ -6738,111 +6945,14 @@ app.get('/api/laporan/laba-rugi', authenticateToken, authorizeRoles('admin', 'fi
 
     console.log(`[Laba Rugi] Date range resolved: ${start_date} → ${end_date}`);
 
-    // 1 & 2. PENDAPATAN (DPP tanpa PPN), RETUR, & HPP TERJUAL
-    const salesSummary = await computeSalesSummary(client, { from: start_date, to: end_date });
-    const penjualanKotor = salesSummary.penjualan_kotor;
-    const diskon = salesSummary.diskon;
-    const retur = salesSummary.retur;
-    const penjualanBersih = salesSummary.penjualan_bersih;
-    const hpp = salesSummary.hpp;
-    const hppReturRusak = salesSummary.hpp_retur_rusak;
-    const labaKotor = salesSummary.laba_kotor;
-
-    console.log(`[Laba Rugi] Pendapatan(DPP): kotor=${penjualanKotor} diskon=${diskon} retur=${retur} bersih=${penjualanBersih} HPP=${hpp} LabaKotor=${labaKotor}`);
-
-    // 3. BEBAN OPERASIONAL (all OUT transactions not linked to system categories like Pembelian Stok/Penyesuaian Stok)
-    const resBeban = await client.query(`
-      SELECT ct.category, COALESCE(SUM(ct.amount), 0) AS total
-      FROM cash_transactions ct
-      WHERE ct.type = 'OUT'
-        AND (ct.status IS NULL OR ct.status != 'cancelled')
-        AND ct.invoice_id IS NULL
-        AND ct.purchase_order_id IS NULL
-        AND ct.date >= ? AND ct.date < DATE_ADD(?, INTERVAL 1 DAY)
-        AND ct.category NOT IN (
-          SELECT name FROM cash_categories WHERE is_system = 1 AND (type = 'OUT' OR type = 'BOTH')
-        )
-      GROUP BY ct.category
-    `, [start_date, end_date]);
-
-    // 3b. BEBAN FEE CUSTOMER — sourced from invoice_items.customer_fee (tidak diubah, tetap terpisah di bawah Laba Kotor)
-    const resFee = await client.query(`
-      SELECT COALESCE(SUM(ii.customer_fee), 0) AS total_fee
-      FROM invoice_items ii
-      JOIN sales_invoices si ON si.id = ii.invoice_id
-      WHERE si.date >= ? AND si.date < DATE_ADD(?, INTERVAL 1 DAY)
-        AND ${ACTIVE_INV_STATUS_PREDICATE}
-    `, [start_date, end_date]);
-    const bebanFeeCustomer = parseFloat(resFee.rows[0]?.total_fee || 0);
-
-    const rincianBeban = resBeban.rows.map(r => ({
-      category: r.category,
-      total: parseFloat(r.total)
-    }));
-    const totalBebanOperasional = rincianBeban.reduce((sum, item) => sum + item.total, 0) + bebanFeeCustomer;
-    const labaOperasional = labaKotor - totalBebanOperasional;
-
-    // 4. PENYESUAIAN STOK
-    const resStok = await client.query(`
-      SELECT type, COALESCE(SUM(amount), 0) AS total
-      FROM cash_transactions
-      WHERE category = 'Penyesuaian Stok'
-        AND (status IS NULL OR status != 'cancelled')
-        AND date >= ? AND date < DATE_ADD(?, INTERVAL 1 DAY)
-      GROUP BY type
-    `, [start_date, end_date]);
-
-    let penyesuaianStokMasuk = 0;
-    let penyesuaianStokKeluar = 0;
-    resStok.rows.forEach(r => {
-      if (r.type === 'IN') penyesuaianStokMasuk = parseFloat(r.total);
-      if (r.type === 'OUT') penyesuaianStokKeluar = parseFloat(r.total);
-    });
-    const netPenyesuaianStok = penyesuaianStokMasuk - penyesuaianStokKeluar;
-
-    // 5. PENDAPATAN LAIN-LAIN
-    const resLain = await client.query(`
-      SELECT COALESCE(SUM(ct.amount), 0) AS total
-      FROM cash_transactions ct
-      WHERE ct.type = 'IN'
-        AND (ct.status IS NULL OR ct.status != 'cancelled')
-        AND ct.date >= ? AND ct.date < DATE_ADD(?, INTERVAL 1 DAY)
-        AND ct.category NOT IN (
-          SELECT name FROM cash_categories WHERE is_system = 1 AND (type = 'IN' OR type = 'BOTH')
-        )
-    `, [start_date, end_date]);
-    const pendapatanLain = parseFloat(resLain.rows[0]?.total || 0);
-
-    const labaBersih = labaOperasional + netPenyesuaianStok + pendapatanLain;
+    const pl = await computeProfitLossPeriod(client, { start_date, end_date });
+    console.log(`[Laba Rugi] Pendapatan(DPP): kotor=${pl.pendapatan.kotor} diskon=${pl.pendapatan.diskon} retur=${pl.pendapatan.retur} bersih=${pl.pendapatan.bersih} HPP=${pl.hpp} LabaKotor=${pl.labaKotor} LabaBersih=${pl.labaBersih}`);
 
     res.json({
       success: true,
       data: {
         periode: { bulan, tahun, start_date, end_date },
-        pendapatan: {
-          kotor: penjualanKotor,
-          diskon: diskon,
-          retur: retur,
-          returDanDiskon: diskon + retur,
-          bersih: penjualanBersih
-        },
-        hpp: hpp,
-        hppReturRusak: hppReturRusak,
-        labaKotor: labaKotor,
-        marginPersen: salesSummary.margin_pct,
-        operasional: {
-          rincian: rincianBeban,
-          total: totalBebanOperasional,
-          bebanFeeCustomer: bebanFeeCustomer
-        },
-        labaOperasional: labaOperasional,
-        penyesuaian_stok: {
-          masuk: penyesuaianStokMasuk,
-          keluar: penyesuaianStokKeluar,
-          net: netPenyesuaianStok
-        },
-        pendapatanLain: pendapatanLain,
-        labaBersih: labaBersih
+        ...pl
       }
     });
 
@@ -6853,6 +6963,353 @@ app.get('/api/laporan/laba-rugi', authenticateToken, authorizeRoles('admin', 'fi
     client.release();
   }
 });
+async function computeBalanceSheetAsOf(client, { bulan, tahun, isAdmin = true }) {
+  const endDateResult = await client.query(
+    `SELECT LAST_DAY(STR_TO_DATE(CONCAT(?, '-', LPAD(?, 2, '0'), '-01'), '%Y-%m-%d')) AS end_date`,
+    [tahun, bulan]
+  );
+  const endDate = formatDateStr(endDateResult.rows[0].end_date);
+  const yearStart = `${tahun}-01-01`;
+  const prevYearEnd = `${tahun - 1}-12-31`;
+
+  // Settings: PPN aktif/tidak, modal_pemilik, saldo_awal_ekuitas
+  const settRes = await client.query(
+    "SELECT `key`, value FROM settings WHERE `key` IN ('ppn_enabled', 'modal_pemilik', 'saldo_awal_ekuitas')"
+  );
+  const settMap = {};
+  settRes.rows.forEach(r => { settMap[r.key] = r.value; });
+  const ppnEnabled = settMap['ppn_enabled'] === 'true' || settMap['ppn_enabled'] === '1' || settMap['ppn_enabled'] === true;
+
+  // 1. Kas & Bank: sum IN - sum OUT dari transaksi kas riil aktif s/d endDate (kecualikan non-kas Penyesuaian Stok)
+  const resKas = await client.query(`
+    SELECT
+      COALESCE(SUM(CASE WHEN type = 'IN' THEN amount ELSE 0 END), 0) AS masuk,
+      COALESCE(SUM(CASE WHEN type = 'OUT' THEN amount ELSE 0 END), 0) AS keluar
+    FROM cash_transactions
+    WHERE date <= ?
+      AND (status IS NULL OR status = 'active')
+      AND COALESCE(category, '') <> 'Penyesuaian Stok'
+  `, [endDate]);
+  const kasBank = parseFloat(resKas.rows[0]?.masuk || 0) - parseFloat(resKas.rows[0]?.keluar || 0);
+
+  // 2. Piutang Usaha as-of endDate: total - retur(<=endDate) - pembayaran(<=endDate)
+  const resPiutang = await client.query(`
+    SELECT COALESCE(SUM(
+      GREATEST(0,
+        si.total
+        - COALESCE(ret.ret_ded, 0)
+        - CASE
+            WHEN COALESCE(sip_cnt.cnt, 0) > 0 THEN COALESCE(pay.paid_asof, 0)
+            WHEN COALESCE(si.paid_date, si.date) <= ? THEN LEAST(si.total, si.paid_amount)
+            ELSE 0
+          END
+      )
+    ), 0) AS piutang
+    FROM sales_invoices si
+    LEFT JOIN (
+      SELECT invoice_id, COUNT(*) AS cnt
+      FROM sales_invoice_payments
+      GROUP BY invoice_id
+    ) sip_cnt ON sip_cnt.invoice_id = si.id
+    LEFT JOIN (
+      SELECT invoice_id, SUM(amount) AS paid_asof
+      FROM sales_invoice_payments
+      WHERE status = 'active' AND payment_date <= ?
+      GROUP BY invoice_id
+    ) pay ON pay.invoice_id = si.id
+    LEFT JOIN (
+      SELECT invoice_id, SUM(piutang_deduction) AS ret_ded
+      FROM sales_returns
+      WHERE date <= ?
+      GROUP BY invoice_id
+    ) ret ON ret.invoice_id = si.id
+    WHERE ${ACTIVE_INV_STATUS_PREDICATE}
+      AND si.date <= ?
+  `, [endDate, endDate, endDate, endDate]);
+  const piutangUsaha = parseFloat(resPiutang.rows[0]?.piutang || 0);
+
+  // 3. Persediaan Barang as-of endDate: nilai stok sekarang di-rollback atas mutasi > endDate
+  const [resPersNow, resHppAfter, resRetKembaliAfter, resPoAfter, resPrAfter, resAdjAfter, resLegacyOpnameAfter] = await Promise.all([
+    client.query('SELECT COALESCE(SUM(stock * cost_price), 0) AS persediaan FROM products'),
+    client.query(`
+      SELECT COALESCE(SUM(ii.quantity * ${ITEM_HPP_EXPR}), 0) AS val
+      FROM invoice_items ii
+      JOIN sales_invoices si ON si.id = ii.invoice_id
+      WHERE si.date > ? AND ${ACTIVE_INV_STATUS_PREDICATE} AND ${NON_IMPORT_INV_PREDICATE}
+    `, [endDate]),
+    client.query(`
+      SELECT COALESCE(SUM(CASE WHEN sri.condition_type = 'kembali_ke_stok' THEN sri.quantity * ${RET_ITEM_HPP_EXPR} ELSE 0 END), 0) AS val
+      FROM sales_return_items sri
+      JOIN sales_returns sr ON sr.id = sri.return_id
+      JOIN sales_invoices si ON si.id = sr.invoice_id
+      WHERE sr.date > ? AND ${ACTIVE_INV_STATUS_PREDICATE} AND ${NON_IMPORT_INV_PREDICATE}
+    `, [endDate]),
+    client.query(`
+      SELECT COALESCE(SUM(poi.quantity * poi.cost), 0) AS val
+      FROM purchase_order_items poi
+      JOIN purchase_orders po ON po.id = poi.purchase_order_id
+      WHERE po.date > ? AND LOWER(COALESCE(po.status, '')) NOT IN ('batal', 'dibatalkan', 'cancel')
+        AND COALESCE(po.is_outstanding_import, 0) = 0
+    `, [endDate]),
+    client.query(`
+      SELECT COALESCE(SUM(pri.quantity * pri.cost), 0) AS val
+      FROM purchase_return_items pri
+      JOIN purchase_returns pr ON pr.id = pri.return_id
+      JOIN purchase_orders po ON po.id = pr.purchase_order_id
+      WHERE pr.date > ? AND LOWER(COALESCE(po.status, '')) NOT IN ('batal', 'dibatalkan', 'cancel')
+        AND COALESCE(po.is_outstanding_import, 0) = 0
+    `, [endDate]),
+    client.query(`
+      SELECT COALESCE(SUM(CASE WHEN sa.type = 'IN' THEN COALESCE(NULLIF(sa.total_value, 0), sa.quantity * COALESCE(NULLIF(sa.cost_price_snapshot, 0), p.cost_price, 0)) ELSE -COALESCE(NULLIF(sa.total_value, 0), sa.quantity * COALESCE(NULLIF(sa.cost_price_snapshot, 0), p.cost_price, 0)) END), 0) AS val
+      FROM stock_adjustments sa
+      LEFT JOIN products p ON p.id = sa.product_id
+      WHERE sa.adjustment_date > ?
+    `, [endDate]),
+    client.query(`
+      SELECT COALESCE(SUM(CASE WHEN type = 'IN' THEN amount ELSE -amount END), 0) AS val
+      FROM cash_transactions
+      WHERE category = 'Penyesuaian Stok' AND (status IS NULL OR status != 'cancelled') AND date > ?
+    `, [endDate])
+  ]);
+  const persediaanNow = parseFloat(resPersNow.rows[0]?.persediaan || 0);
+  const persediaan = persediaanNow
+    + parseFloat(resHppAfter.rows[0]?.val || 0)
+    - parseFloat(resRetKembaliAfter.rows[0]?.val || 0)
+    - parseFloat(resPoAfter.rows[0]?.val || 0)
+    + parseFloat(resPrAfter.rows[0]?.val || 0)
+    - parseFloat(resAdjAfter.rows[0]?.val || 0)
+    - parseFloat(resLegacyOpnameAfter.rows[0]?.val || 0);
+
+  // 3b. Deposit Vendor & Aset Tetap (Pembelian Aset)
+  const [resVendDep, resAsetTetap] = await Promise.all([
+    client.query(`
+      SELECT COALESCE(SUM(pr.vendor_deposit_amount), 0) AS val
+      FROM purchase_returns pr
+      JOIN purchase_orders po ON po.id = pr.purchase_order_id
+      WHERE pr.date <= ? AND LOWER(COALESCE(po.status, '')) NOT IN ('batal', 'dibatalkan', 'cancel')
+    `, [endDate]),
+    client.query(`
+      SELECT COALESCE(SUM(amount), 0) AS val
+      FROM cash_transactions
+      WHERE category = 'Pembelian Aset' AND type = 'OUT' AND (status IS NULL OR status = 'active') AND date <= ?
+    `, [endDate])
+  ]);
+  const depositVendor = parseFloat(resVendDep.rows[0]?.val || 0);
+  const asetTetap = parseFloat(resAsetTetap.rows[0]?.val || 0);
+
+  // 3c & 4b. PPN Masukan & PPN Keluaran (dihitung & ditampilkan hanya jika ppn_enabled aktif)
+  let ppnMasukan = 0;
+  let ppnKeluaran = 0;
+  if (ppnEnabled) {
+    const [resPpnOutInv, resPpnOutRet, resPpnInPo, resPpnInRet] = await Promise.all([
+      client.query(`
+        SELECT COALESCE(SUM(si.tax), 0) AS val
+        FROM sales_invoices si
+        WHERE si.date <= ? AND ${ACTIVE_INV_STATUS_PREDICATE} AND ${NON_IMPORT_INV_PREDICATE}
+      `, [endDate]),
+      client.query(`
+        SELECT COALESCE(SUM(sri.refund_amount - (${RET_DPP_ITEM_EXPR})), 0) AS val
+        FROM sales_return_items sri
+        JOIN sales_returns sr ON sr.id = sri.return_id
+        JOIN sales_invoices si ON si.id = sr.invoice_id
+        WHERE sr.date <= ? AND ${ACTIVE_INV_STATUS_PREDICATE} AND ${NON_IMPORT_INV_PREDICATE}
+      `, [endDate]),
+      client.query(`
+        SELECT COALESCE(SUM(po.tax), 0) AS val
+        FROM purchase_orders po
+        WHERE po.date <= ? AND LOWER(COALESCE(po.status, '')) NOT IN ('batal', 'dibatalkan', 'cancel')
+          AND COALESCE(po.is_outstanding_import, 0) = 0
+      `, [endDate]),
+      client.query(`
+        SELECT COALESCE(SUM(pri.refund_amount - (pri.subtotal * (1 - CASE WHEN po.subtotal > 0 THEN LEAST(1, GREATEST(0, COALESCE(po.discount, 0) / po.subtotal)) ELSE 0 END))), 0) AS val
+        FROM purchase_return_items pri
+        JOIN purchase_returns pr ON pr.id = pri.return_id
+        JOIN purchase_orders po ON po.id = pr.purchase_order_id
+        WHERE pr.date <= ? AND LOWER(COALESCE(po.status, '')) NOT IN ('batal', 'dibatalkan', 'cancel')
+          AND COALESCE(po.is_outstanding_import, 0) = 0
+      `, [endDate])
+    ]);
+    ppnKeluaran = parseFloat(resPpnOutInv.rows[0]?.val || 0) - parseFloat(resPpnOutRet.rows[0]?.val || 0);
+    ppnMasukan = parseFloat(resPpnInPo.rows[0]?.val || 0) - parseFloat(resPpnInRet.rows[0]?.val || 0);
+  }
+
+  const totalAset = kasBank + piutangUsaha + persediaan + depositVendor + ppnMasukan + asetTetap;
+
+  // 4. Hutang Usaha as-of endDate
+  const resHutang = await client.query(`
+    SELECT COALESCE(SUM(
+      GREATEST(0,
+        po.total
+        - COALESCE(ret.ret_ded, 0)
+        - CASE
+            WHEN COALESCE(pop_cnt.cnt, 0) > 0 THEN COALESCE(pay.paid_asof, 0)
+            WHEN COALESCE(po.paid_date, po.date) <= ? THEN LEAST(po.total, po.paid_amount)
+            ELSE 0
+          END
+      )
+    ), 0) AS hutang
+    FROM purchase_orders po
+    LEFT JOIN (
+      SELECT purchase_order_id, COUNT(*) AS cnt
+      FROM purchase_order_payments
+      GROUP BY purchase_order_id
+    ) pop_cnt ON pop_cnt.purchase_order_id = po.id
+    LEFT JOIN (
+      SELECT purchase_order_id, SUM(amount) AS paid_asof
+      FROM purchase_order_payments
+      WHERE status = 'active' AND payment_date <= ?
+      GROUP BY purchase_order_id
+    ) pay ON pay.purchase_order_id = po.id
+    LEFT JOIN (
+      SELECT purchase_order_id, SUM(hutang_deduction) AS ret_ded
+      FROM purchase_returns
+      WHERE date <= ?
+      GROUP BY purchase_order_id
+    ) ret ON ret.purchase_order_id = po.id
+    WHERE LOWER(COALESCE(po.status, '')) NOT IN ('batal', 'dibatalkan', 'cancel')
+      AND po.date <= ?
+  `, [endDate, endDate, endDate, endDate]);
+  const hutangUsaha = parseFloat(resHutang.rows[0]?.hutang || 0);
+
+  // 5. Deposit Pelanggan, Pinjaman Masuk, & Cadangan Fee Customer
+  const [resCustDep, resPinjaman, resFeeAccrued] = await Promise.all([
+    client.query(`
+      SELECT COALESCE(SUM(sr.customer_deposit_amount), 0) AS val
+      FROM sales_returns sr
+      JOIN sales_invoices si ON si.id = sr.invoice_id
+      WHERE sr.date <= ? AND ${ACTIVE_INV_STATUS_PREDICATE}
+    `, [endDate]),
+    client.query(`
+      SELECT COALESCE(SUM(amount), 0) AS val
+      FROM cash_transactions
+      WHERE category = 'Pinjaman Masuk' AND type = 'IN' AND (status IS NULL OR status = 'active') AND date <= ?
+    `, [endDate]),
+    client.query(`
+      SELECT COALESCE(SUM(ii.customer_fee), 0) AS val
+      FROM invoice_items ii
+      JOIN sales_invoices si ON si.id = ii.invoice_id
+      WHERE si.date <= ? AND ${ACTIVE_INV_STATUS_PREDICATE} AND ${NON_IMPORT_INV_PREDICATE}
+    `, [endDate])
+  ]);
+  const depositPelanggan = parseFloat(resCustDep.rows[0]?.val || 0);
+  const hutangPinjaman = parseFloat(resPinjaman.rows[0]?.val || 0);
+  const hutangFeeCustomer = parseFloat(resFeeAccrued.rows[0]?.val || 0);
+  const hutangLain = hutangPinjaman + (isAdmin ? 0 : hutangFeeCustomer);
+  const totalLiabilitas = hutangUsaha + ppnKeluaran + depositPelanggan + hutangPinjaman + hutangFeeCustomer;
+
+  // 6. Ekuitas riil (TANPA plug!)
+  const modalInput = parseFloat(settMap['modal_pemilik'] || 0);
+  const saldoAwalBase = parseFloat(settMap['saldo_awal_ekuitas'] || 0);
+  const [resSetoran, resPrive, resImpInv, resImpInvSaldoPay, resImpPo, resImpPoSaldoPay, plPrior, plYtd] = await Promise.all([
+    client.query(`
+      SELECT COALESCE(SUM(amount), 0) AS val
+      FROM cash_transactions
+      WHERE category = 'Setoran Modal' AND type = 'IN' AND (status IS NULL OR status = 'active') AND date <= ?
+    `, [endDate]),
+    client.query(`
+      SELECT COALESCE(SUM(amount), 0) AS val
+      FROM cash_transactions
+      WHERE category = 'Prive Pemilik' AND type = 'OUT' AND (status IS NULL OR status = 'active') AND date <= ?
+    `, [endDate]),
+    client.query(`
+      SELECT COALESCE(SUM(si.total), 0) AS val
+      FROM sales_invoices si
+      WHERE si.is_outstanding_import = 1 AND ${ACTIVE_INV_STATUS_PREDICATE} AND si.date <= ?
+    `, [endDate]),
+    client.query(`
+      SELECT COALESCE(SUM(sip.amount), 0) AS val
+      FROM sales_invoice_payments sip
+      JOIN sales_invoices si ON si.id = sip.invoice_id
+      WHERE si.is_outstanding_import = 1 AND ${ACTIVE_INV_STATUS_PREDICATE}
+        AND sip.status = 'active' AND sip.payment_method = 'Saldo Awal' AND sip.payment_date <= ?
+    `, [endDate]),
+    client.query(`
+      SELECT COALESCE(SUM(po.total), 0) AS val
+      FROM purchase_orders po
+      WHERE po.is_outstanding_import = 1 AND LOWER(COALESCE(po.status, '')) NOT IN ('batal', 'dibatalkan', 'cancel') AND po.date <= ?
+    `, [endDate]),
+    client.query(`
+      SELECT COALESCE(SUM(pop.amount), 0) AS val
+      FROM purchase_order_payments pop
+      JOIN purchase_orders po ON po.id = pop.purchase_order_id
+      WHERE po.is_outstanding_import = 1 AND LOWER(COALESCE(po.status, '')) NOT IN ('batal', 'dibatalkan', 'cancel')
+        AND pop.status = 'active' AND pop.payment_method = 'Saldo Awal' AND pop.payment_date <= ?
+    `, [endDate]),
+    computeProfitLossPeriod(client, { start_date: '2000-01-01', end_date: prevYearEnd }),
+    computeProfitLossPeriod(client, { start_date: yearStart, end_date: endDate })
+  ]);
+  const importOpeningNet = (parseFloat(resImpInv.rows[0]?.val || 0) - parseFloat(resImpInvSaldoPay.rows[0]?.val || 0))
+    - (parseFloat(resImpPo.rows[0]?.val || 0) - parseFloat(resImpPoSaldoPay.rows[0]?.val || 0));
+  const saldoAwalEkuitas = saldoAwalBase + importOpeningNet;
+  const setoranModal = parseFloat(resSetoran.rows[0]?.val || 0);
+  const privePemilik = parseFloat(resPrive.rows[0]?.val || 0);
+  const modalPemilik = modalInput + setoranModal - privePemilik;
+  const labaDitahan = plPrior.labaBersih;
+  const labaTahunBerjalan = plYtd.labaBersih;
+  const totalEkuitas = modalPemilik + saldoAwalEkuitas + labaDitahan + labaTahunBerjalan;
+
+  const totalLiabilitasEkuitas = totalLiabilitas + totalEkuitas;
+  const selisih = Math.round((totalAset - totalLiabilitasEkuitas) * 100) / 100;
+  const isBalanced = Math.abs(selisih) < 1;
+
+  const monthNamesId = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+  const endDateParts = endDate.split('-');
+  const day = parseInt(endDateParts[2], 10) || 1;
+  const perTanggal = `Per ${day} ${monthNamesId[bulan - 1]} ${tahun}`;
+
+  const asetObj = {
+    kas_bank: kasBank,
+    piutang_usaha: piutangUsaha,
+    persediaan: persediaan,
+    deposit_vendor: depositVendor,
+    aset_tetap: asetTetap,
+    total: totalAset
+  };
+  if (ppnEnabled) {
+    asetObj.ppn_masukan = ppnMasukan;
+  }
+
+  const liabObj = {
+    hutang_usaha: hutangUsaha,
+    deposit_pelanggan: depositPelanggan,
+    hutang_lain: hutangLain,
+    total: totalLiabilitas
+  };
+  if (ppnEnabled) {
+    liabObj.ppn_keluaran = ppnKeluaran;
+  }
+  if (isAdmin) {
+    liabObj.hutang_fee_customer = hutangFeeCustomer;
+  }
+
+  const ekuitasObj = isAdmin
+    ? {
+      modal_pemilik: modalPemilik,
+      saldo_awal_ekuitas: saldoAwalEkuitas,
+      laba_ditahan: labaDitahan,
+      laba_tahun_berjalan: labaTahunBerjalan,
+      total: totalEkuitas
+    }
+    : {
+      modal_pemilik: modalPemilik,
+      laba_ditahan: labaDitahan + saldoAwalEkuitas,
+      laba_tahun_berjalan: labaTahunBerjalan,
+      total: totalEkuitas
+    };
+
+  return {
+    per_tanggal: perTanggal,
+    end_date: endDate,
+    ppn_enabled: ppnEnabled,
+    aset: asetObj,
+    liabilitas: liabObj,
+    ekuitas: ekuitasObj,
+    total_liabilitas_ekuitas: totalLiabilitasEkuitas,
+    selisih,
+    is_balanced: isBalanced
+  };
+}
+
 // --- Laporan Neraca ---
 app.get('/api/laporan/neraca', authenticateToken, authorizeRoles('admin', 'finance'), async (req, res) => {
   const bulan = parseInt(req.query.bulan, 10);
@@ -6865,99 +7322,11 @@ app.get('/api/laporan/neraca', authenticateToken, authorizeRoles('admin', 'finan
     return res.status(400).json({ success: false, error: 'Parameter bulan (1-12) dan tahun (2000-2100) harus berupa angka valid' });
   }
 
+  const isAdmin = (req.user?.role || '').toLowerCase() === 'admin';
   const client = await pool.connect();
   try {
-    // end_date = last day of selected month
-    const endDateResult = await client.query(
-      `SELECT LAST_DAY(STR_TO_DATE(CONCAT(?, '-', LPAD(?, 2, '0'), '-01'), '%Y-%m-%d')) AS end_date`,
-      [tahun, bulan]
-    );
-    const endDate = endDateResult.rows[0].end_date;
-
-    // 1. Kas & Bank: sum IN - sum OUT from cash_transactions where status='active'
-    const resKas = await client.query(`
-      SELECT
-        COALESCE(SUM(CASE WHEN type = 'IN' THEN amount ELSE 0 END), 0) AS masuk,
-        COALESCE(SUM(CASE WHEN type = 'OUT' THEN amount ELSE 0 END), 0) AS keluar
-      FROM cash_transactions
-      WHERE DATE(date) <= ?
-        AND status = 'active'
-    `, [endDate]);
-    const kasBank = parseFloat(resKas.rows[0].masuk) - parseFloat(resKas.rows[0].keluar);
-
-    // 2. Piutang Usaha: sum of (total - paid_amount) for unpaid invoices up to end_date
-    const resPiutang = await client.query(`
-      SELECT COALESCE(SUM(total - paid_amount), 0) AS piutang
-      FROM sales_invoices
-      WHERE status NOT IN ('Lunas', 'Dibatalkan', 'Batal', 'Cancel')
-        AND DATE(date) <= ?
-    `, [endDate]);
-    const piutangUsaha = parseFloat(resPiutang.rows[0].piutang);
-
-    // 3. Persediaan Barang: current stock value (stock * cost_price)
-    const resPersediaan = await client.query(`
-      SELECT COALESCE(SUM(stock * cost_price), 0) AS persediaan
-      FROM products
-    `);
-    const persediaan = parseFloat(resPersediaan.rows[0].persediaan);
-
-    const totalAset = kasBank + piutangUsaha + persediaan;
-
-    // 4. Hutang Usaha: sum of (total - paid_amount) for unpaid POs up to end_date
-    const resHutang = await client.query(`
-      SELECT COALESCE(SUM(total - paid_amount), 0) AS hutang
-      FROM purchase_orders
-      WHERE status NOT IN ('Selesai', 'Dibatalkan', 'Batal')
-        AND DATE(date) <= ?
-    `, [endDate]);
-    const hutangUsaha = parseFloat(resHutang.rows[0].hutang);
-
-    // 5. Hutang Lain-lain: default 0
-    const hutangLain = 0;
-    const totalLiabilitas = hutangUsaha + hutangLain;
-
-    // 6. Modal Pemilik: from settings
-    const resModal = await client.query(`SELECT value FROM settings WHERE \`key\` = 'modal_pemilik'`);
-    const modalPemilik = parseFloat(resModal.rows[0]?.value || 0);
-
-    // 7. Laba Ditahan = Total Aset - Total Liabilitas - Modal Pemilik
-    const labaDitahan = totalAset - totalLiabilitas - modalPemilik;
-    const totalEkuitas = modalPemilik + labaDitahan;
-
-    const isBalanced = Math.abs(totalAset - (totalLiabilitas + totalEkuitas)) < 1;
-
-    // Format per_tanggal in Indonesian
-    const monthNamesId = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
-    const endDateObj = new Date(endDate);
-    const day = endDateObj.getUTCDate();
-    const monthStr = monthNamesId[bulan - 1];
-    const perTanggal = `Per ${day} ${monthStr} ${tahun}`;
-
-    res.json({
-      success: true,
-      data: {
-        per_tanggal: perTanggal,
-        aset: {
-          kas_bank: kasBank,
-          piutang_usaha: piutangUsaha,
-          persediaan: persediaan,
-          total: totalAset
-        },
-        liabilitas: {
-          hutang_usaha: hutangUsaha,
-          hutang_lain: hutangLain,
-          total: totalLiabilitas
-        },
-        ekuitas: {
-          modal_pemilik: modalPemilik,
-          laba_ditahan: labaDitahan,
-          total: totalEkuitas
-        },
-        total_liabilitas_ekuitas: totalLiabilitas + totalEkuitas,
-        is_balanced: isBalanced
-      }
-    });
-
+    const data = await computeBalanceSheetAsOf(client, { bulan, tahun, isAdmin });
+    res.json({ success: true, data });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   } finally {
@@ -7002,7 +7371,7 @@ app.get('/api/laporan/performa', authenticateToken, authorizeRoles('admin', 'fin
     const rataInvoice = summary.rata_nilai_invoice;
     const margin = summary.margin_pct;
 
-    // 3. Customer retention
+    // 3. Customer retention (exclude import outstanding)
     const resRetention = await client.query(`
       SELECT
         COUNT(DISTINCT customer_id) AS total_customers,
@@ -7012,6 +7381,7 @@ app.get('/api/laporan/performa', authenticateToken, authorizeRoles('admin', 'fin
         FROM sales_invoices si
         WHERE si.date >= ? AND si.date < DATE_ADD(?, INTERVAL 1 DAY)
           AND ${ACTIVE_INV_STATUS_PREDICATE}
+          AND ${NON_IMPORT_INV_PREDICATE}
         GROUP BY customer_id
       ) sub
     `, [start_date, end_date]);
@@ -7027,6 +7397,7 @@ app.get('/api/laporan/performa', authenticateToken, authorizeRoles('admin', 'fin
       JOIN sales_invoices si ON si.id = ii.invoice_id
       WHERE si.date >= ? AND si.date < DATE_ADD(?, INTERVAL 1 DAY)
         AND ${ACTIVE_INV_STATUS_PREDICATE}
+        AND ${NON_IMPORT_INV_PREDICATE}
       GROUP BY p.name
       ORDER BY total_nilai DESC
       LIMIT 5
@@ -7048,6 +7419,7 @@ app.get('/api/laporan/performa', authenticateToken, authorizeRoles('admin', 'fin
       JOIN customers c ON c.id = si.customer_id
       WHERE si.date >= ? AND si.date < DATE_ADD(?, INTERVAL 1 DAY)
         AND ${ACTIVE_INV_STATUS_PREDICATE}
+        AND ${NON_IMPORT_INV_PREDICATE}
       GROUP BY c.name
       ORDER BY total_belanja DESC
       LIMIT 5
@@ -7085,9 +7457,9 @@ app.get('/api/finance/payables', authenticateToken, authorizeRoles('admin', 'gud
   try {
     const { page, limit: limitQ, q, search, vendor_id, status, paginate, all } = req.query;
     const isPaginated = (page !== undefined || paginate === 'true') && all !== 'true' && limitQ !== 'all';
-    const todayStr = formatDateStr(new Date());
+    const todayStr = getTodayWITA();
 
-    const whereConditions = ["po.status != 'Batal'"];
+    const whereConditions = ["LOWER(COALESCE(po.status, '')) NOT IN ('batal', 'cancel', 'dibatalkan')"];
     const params = [];
 
     const searchQuery = (q || search || '').trim();
@@ -7107,7 +7479,8 @@ app.get('/api/finance/payables', authenticateToken, authorizeRoles('admin', 'gud
       if (qStatus === 'lunas') {
         whereConditions.push('(po.total - po.paid_amount - COALESCE(po.return_amount, 0)) <= 0');
       } else if (qStatus === 'overdue') {
-        whereConditions.push('(po.total - po.paid_amount - COALESCE(po.return_amount, 0)) > 0 AND po.due_date IS NOT NULL AND po.due_date < CURDATE()');
+        whereConditions.push('(po.total - po.paid_amount - COALESCE(po.return_amount, 0)) > 0 AND po.due_date IS NOT NULL AND po.due_date < ?');
+        params.push(todayStr);
       } else if (qStatus.includes('belum')) {
         whereConditions.push('po.paid_amount = 0 AND (po.total - COALESCE(po.return_amount, 0)) > 0');
       } else if (qStatus === 'sebagian') {
@@ -7152,12 +7525,12 @@ app.get('/api/finance/payables', authenticateToken, authorizeRoles('admin', 'gud
         SELECT 
           COALESCE(SUM(GREATEST(po.total - po.paid_amount - COALESCE(po.return_amount, 0), 0)), 0) AS total_debt,
           COUNT(DISTINCT CASE WHEN (po.total - po.paid_amount - COALESCE(po.return_amount, 0)) > 0 THEN po.vendor_id END) AS vendors_with_debt,
-          COUNT(CASE WHEN (po.total - po.paid_amount - COALESCE(po.return_amount, 0)) > 0 AND po.due_date IS NOT NULL AND po.due_date < CURDATE() THEN 1 END) AS overdue_count,
+          COUNT(CASE WHEN (po.total - po.paid_amount - COALESCE(po.return_amount, 0)) > 0 AND po.due_date IS NOT NULL AND po.due_date < ? THEN 1 END) AS overdue_count,
           (SELECT COUNT(*) FROM vendors) AS total_vendors
         FROM purchase_orders po
-        WHERE po.status != 'Batal'
+        WHERE LOWER(COALESCE(po.status, '')) NOT IN ('batal', 'cancel', 'dibatalkan')
       `;
-      const summaryRes = await pool.query(summarySql);
+      const summaryRes = await pool.query(summarySql, [todayStr]);
       const sumRow = summaryRes.rows[0] || {};
       const totalVendors = parseInt(sumRow.total_vendors || 0);
       const vendorsWithDebt = parseInt(sumRow.vendors_with_debt || 0);
@@ -7283,7 +7656,7 @@ app.get('/api/purchase-orders/:id/payments', authenticateToken, authorizeRoles('
       ORDER BY pop.id ASC
     `, [id]);
 
-    const todayStr = formatDateStr(new Date());
+    const todayStr = getTodayWITA();
     const total = parseFloat(po.total || 0);
     const returnAmount = parseFloat(po.return_amount || 0);
     const activePayments = payRes.rows.filter(p => p.status === 'active');
@@ -7515,7 +7888,7 @@ app.post('/api/purchase-orders/import-outstanding', authenticateToken, authorize
   }
 
   const userId = req.user.id;
-  const todayStr = formatDateStr(new Date());
+  const todayStr = getTodayWITA();
 
   const client = await pool.connect();
   try {
@@ -8082,7 +8455,7 @@ app.post('/api/purchases', authenticateToken, authorizeRoles('admin', 'gudang'),
   const { vendor_id, vendorId, date, paid, paid_amount, payment_type_id, due_date, items, discount, diskon } = req.body;
   const vId = vendor_id || vendorId;
   const pType = payment_type_id || 'PT-1';
-  const poDate = date || new Date().toISOString().split('T')[0];
+  const poDate = date || getTodayWITA();
   const userId = req.user.id;
 
   const client = await pool.connect();
@@ -8416,7 +8789,7 @@ app.put('/api/purchases/:id', authenticateToken, authorizeRoles('admin', 'gudang
   const { vendor_id, vendorId, date, paid, paid_amount, payment_type_id, due_date, items, discount, diskon } = req.body;
   const vId = vendor_id || vendorId;
   const pType = payment_type_id || 'PT-1';
-  const poDate = date || new Date().toISOString().split('T')[0];
+  const poDate = date || getTodayWITA();
 
   const client = await pool.connect();
   try {
@@ -8602,10 +8975,13 @@ app.put('/api/purchases/:id', authenticateToken, authorizeRoles('admin', 'gudang
             [newCost, newQty, poId, prodId]
           );
         } else {
+          const curProdNew = await client.query('SELECT stock, cost_price FROM products WHERE id = ?', [prodId]);
+          const sbNew = parseFloat(curProdNew.rows[0]?.stock || 0);
+          const hbNew = parseFloat(curProdNew.rows[0]?.cost_price || 0);
           const itemId = `POI-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
           await client.query(
-            'INSERT INTO purchase_order_items (id, purchase_order_id, product_id, quantity, cost) VALUES (?, ?, ?, ?, ?)',
-            [itemId, poId, prodId, newQty, newCost]
+            'INSERT INTO purchase_order_items (id, purchase_order_id, product_id, quantity, cost, stock_before, hpp_before) VALUES (?, ?, ?, ?, ?, ?, ?)',
+            [itemId, poId, prodId, newQty, newCost, sbNew, hbNew]
           );
         }
 
@@ -9366,15 +9742,15 @@ app.put('/api/invoices/:id/cancel', authenticateToken, authorizeRoles('admin', '
 
 app.post('/api/finance/cashflow', authenticateToken, authorizeRoles('admin', 'finance'), async (req, res) => {
   const { type, category, description, amount, method, date } = req.body;
-  const ctDate = date || new Date().toISOString().split('T')[0];
+  const ctDate = sanitizeDateParam(date) || getTodayWITA();
   try {
     const ctPrefix = await getSetting('prefix_cash_transaction', 'CT');
     const ctId = await generateNextId(pool, 'cash_transactions', ctPrefix);
     await pool.query(
-      'INSERT INTO cash_transactions (id, date, type, category, description, amount, method) VALUES ($1, $2, $3, $4, $5, $6, $7)',
-      [ctId, ctDate, type, category, description, parseFloat(amount), method]
+      "INSERT INTO cash_transactions (id, date, type, category, description, amount, method, status, user_id) VALUES ($1, $2, $3, $4, $5, $6, $7, 'active', $8)",
+      [ctId, ctDate, type, category, description, parseFloat(amount), method, req.user.id]
     );
-    res.json({ success: true });
+    res.json({ success: true, id: ctId });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -9388,7 +9764,7 @@ app.get('/api/finance/reports/profit-loss', authenticateToken, authorizeRoles('a
         COALESCE(SUM(si.subtotal), 0) AS kotor,
         COALESCE(SUM(COALESCE(si.discount, 0)), 0) AS diskon
       FROM sales_invoices si
-      WHERE ${ACTIVE_INV_STATUS_PREDICATE}
+      WHERE ${ACTIVE_INV_STATUS_PREDICATE} AND ${NON_IMPORT_INV_PREDICATE}
     `);
     const retRes = await pool.query(`
       SELECT
@@ -9397,7 +9773,7 @@ app.get('/api/finance/reports/profit-loss', authenticateToken, authorizeRoles('a
       FROM sales_return_items sri
       JOIN sales_returns sr ON sr.id = sri.return_id
       JOIN sales_invoices si ON si.id = sr.invoice_id
-      WHERE ${ACTIVE_INV_STATUS_PREDICATE}
+      WHERE ${ACTIVE_INV_STATUS_PREDICATE} AND ${NON_IMPORT_INV_PREDICATE}
     `);
     const revenue = parseFloat(invRes.rows[0]?.kotor || 0) - parseFloat(invRes.rows[0]?.diskon || 0) - parseFloat(retRes.rows[0]?.retur_nilai || 0);
 
@@ -9405,17 +9781,19 @@ app.get('/api/finance/reports/profit-loss', authenticateToken, authorizeRoles('a
       SELECT COALESCE(SUM(ii.quantity * ${ITEM_HPP_EXPR}), 0) as hpp
       FROM invoice_items ii
       JOIN sales_invoices si ON ii.invoice_id = si.id
-      WHERE ${ACTIVE_INV_STATUS_PREDICATE}
+      WHERE ${ACTIVE_INV_STATUS_PREDICATE} AND ${NON_IMPORT_INV_PREDICATE}
     `);
     const hpp = parseFloat(hppRes.rows[0]?.hpp || 0) - parseFloat(retRes.rows[0]?.hpp_retur_kembali || 0);
 
+    const nonPlPlaceholders = NON_PL_CASH_CATEGORIES.map(() => '?').join(', ');
     const expensesRes = await pool.query(`
       SELECT category, SUM(amount) as total 
       FROM cash_transactions 
       WHERE type = 'OUT' AND (status IS NULL OR status != 'cancelled')
-        AND category NOT IN ('Pembelian Stok', 'Hutang', 'Penyesuaian Stok')
+        AND invoice_id IS NULL AND purchase_order_id IS NULL
+        AND category NOT IN (${nonPlPlaceholders})
       GROUP BY category
-    `);
+    `, NON_PL_CASH_CATEGORIES);
 
     res.json({
       revenue,
@@ -9432,18 +9810,23 @@ app.get('/api/finance/reports/profit-loss', authenticateToken, authorizeRoles('a
 
 app.get('/api/finance/reports/balance-sheet', authenticateToken, authorizeRoles('admin', 'finance'), async (req, res) => {
   try {
-    const cashInRes = await pool.query("SELECT SUM(amount) as total FROM cash_transactions WHERE type = 'IN'");
-    const cashOutRes = await pool.query("SELECT SUM(amount) as total FROM cash_transactions WHERE type = 'OUT'");
-    const cash = parseFloat(cashInRes.rows[0].total || 0) - parseFloat(cashOutRes.rows[0].total || 0);
+    const cashRes = await pool.query(`
+      SELECT
+        COALESCE(SUM(CASE WHEN type = 'IN' THEN amount ELSE 0 END), 0) -
+        COALESCE(SUM(CASE WHEN type = 'OUT' THEN amount ELSE 0 END), 0) AS total
+      FROM cash_transactions
+      WHERE (status IS NULL OR status = 'active') AND COALESCE(category, '') <> 'Penyesuaian Stok'
+    `);
+    const cash = parseFloat(cashRes.rows[0]?.total || 0);
 
-    const piutangRes = await pool.query("SELECT SUM(total - paid_amount) as total FROM sales_invoices WHERE status NOT IN ('Batal', 'Cancel', 'Dibatalkan')");
-    const piutang = parseFloat(piutangRes.rows[0].total || 0);
+    const piutangRes = await pool.query("SELECT COALESCE(SUM(GREATEST(0, total - paid_amount - COALESCE(return_amount, 0))), 0) as total FROM sales_invoices WHERE LOWER(COALESCE(status, '')) NOT IN ('lunas', 'batal', 'cancel', 'dibatalkan')");
+    const piutang = parseFloat(piutangRes.rows[0]?.total || 0);
 
-    const inventoryRes = await pool.query("SELECT SUM(stock * cost_price) as total FROM products");
-    const persediaan = parseFloat(inventoryRes.rows[0].total || 0);
+    const inventoryRes = await pool.query("SELECT COALESCE(SUM(stock * cost_price), 0) as total FROM products");
+    const persediaan = parseFloat(inventoryRes.rows[0]?.total || 0);
 
-    const hutangRes = await pool.query("SELECT SUM(total - paid_amount) as total FROM purchase_orders WHERE status NOT IN ('Batal', 'Cancel', 'Dibatalkan')");
-    const hutang = parseFloat(hutangRes.rows[0].total || 0);
+    const hutangRes = await pool.query("SELECT COALESCE(SUM(GREATEST(0, total - paid_amount - COALESCE(return_amount, 0))), 0) as total FROM purchase_orders WHERE LOWER(COALESCE(status, '')) NOT IN ('selesai', 'batal', 'cancel', 'dibatalkan')");
+    const hutang = parseFloat(hutangRes.rows[0]?.total || 0);
 
     res.json({
       cash,
@@ -9497,13 +9880,14 @@ app.post('/api/products/:id/stock-adjustment', authenticateToken, authorizeRoles
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const prodRes = await client.query('SELECT stock FROM products WHERE id = $1', [prodId]);
+    const prodRes = await client.query('SELECT stock, cost_price FROM products WHERE id = $1', [prodId]);
     if (prodRes.rows.length === 0) {
       await client.query('ROLLBACK');
       return res.status(404).json({ error: 'Produk tidak ditemukan' });
     }
 
     const systemStock = parseFloat(prodRes.rows[0].stock || 0);
+    const costPrice = parseFloat(prodRes.rows[0].cost_price || 0);
     const diff = finalActual - systemStock;
     if (diff === 0) {
       await client.query('ROLLBACK');
@@ -9512,11 +9896,12 @@ app.post('/api/products/:id/stock-adjustment', authenticateToken, authorizeRoles
 
     const type = diff > 0 ? 'IN' : 'OUT';
     const qty = Math.abs(diff);
-    const adjId = 'ADJ-' + Date.now();
-    const date = new Date().toISOString().split('T')[0];
+    const totalVal = Math.round(qty * costPrice * 100) / 100;
+    const adjId = 'ADJ-' + Date.now() + '-' + Math.floor(Math.random() * 1000);
+    const date = getTodayWITA();
     const userId = req.user.id;
 
-    await client.query('INSERT INTO stock_adjustments (id, product_id, type, quantity, reason, adjustment_date, user_id) VALUES ($1, $2, $3, $4, $5, $6, $7)', [adjId, prodId, type, qty, reason, date, userId]);
+    await client.query('INSERT INTO stock_adjustments (id, product_id, type, quantity, cost_price_snapshot, total_value, reason, adjustment_date, user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', [adjId, prodId, type, qty, costPrice, totalVal, reason, date, userId]);
     await client.query('UPDATE products SET stock = $1 WHERE id = $2', [finalActual, prodId]);
     await recordStockMove(client, {
       product_id: prodId,
@@ -9788,60 +10173,14 @@ async function runDailyReconciliation() {
 
       logEntries.push(`Reconciling Periode: ${startDate} -> ${endDate}`);
 
-      // 1. Laba Rugi (basis DPP, termasuk retur & snapshot HPP)
-      const recSummary = await computeSalesSummary(client, { from: startDate, to: endDate });
-      const labaKotor = recSummary.laba_kotor;
+      // 1. Laba Rugi (basis DPP, termasuk retur, opname, fee & snapshot HPP)
+      const plRec = await computeProfitLossPeriod(client, { start_date: startDate, end_date: endDate });
+      const labaBersih = plRec.labaBersih;
 
-      // Beban
-      const resBeban = await client.query(`
-        SELECT COALESCE(SUM(ct.amount), 0) AS total
-        FROM cash_transactions ct WHERE ct.type = 'OUT' AND (ct.status IS NULL OR ct.status != 'cancelled')
-        AND ct.invoice_id IS NULL AND ct.purchase_order_id IS NULL AND ct.date BETWEEN ? AND ?
-        AND ct.category NOT IN (SELECT name FROM cash_categories WHERE is_system = 1 AND (type = 'OUT' OR type = 'BOTH'))
-      `, [startDate, endDate]);
-      const beban = parseFloat(resBeban.rows[0]?.total || 0);
-
-      // Pendapatan Lain
-      const resLain = await client.query(`
-        SELECT COALESCE(SUM(ct.amount), 0) AS total
-        FROM cash_transactions ct WHERE ct.type = 'IN' AND (ct.status IS NULL OR ct.status != 'cancelled')
-        AND ct.date BETWEEN ? AND ?
-        AND ct.category NOT IN (SELECT name FROM cash_categories WHERE is_system = 1 AND (type = 'IN' OR type = 'BOTH'))
-      `, [startDate, endDate]);
-      const pendapatanLain = parseFloat(resLain.rows[0]?.total || 0);
-      const labaBersih = labaKotor - beban + pendapatanLain;
-
-      // 2. Neraca
-      const resKas = await client.query(`
-        SELECT COALESCE(SUM(CASE WHEN type = 'IN' THEN amount ELSE 0 END), 0) AS masuk,
-               COALESCE(SUM(CASE WHEN type = 'OUT' THEN amount ELSE 0 END), 0) AS keluar
-        FROM cash_transactions WHERE DATE(date) <= ? AND status = 'active'
-      `, [endDate]);
-      const kasBank = parseFloat(resKas.rows[0].masuk) - parseFloat(resKas.rows[0].keluar);
-
-      const resPiutang = await client.query(`
-        SELECT COALESCE(SUM(total - paid_amount), 0) AS piutang FROM sales_invoices
-        WHERE status NOT IN ('Lunas', 'Dibatalkan', 'Batal', 'Cancel') AND DATE(date) <= ?
-      `, [endDate]);
-      const piutangUsaha = parseFloat(resPiutang.rows[0].piutang);
-
-      const resPersediaan = await client.query(`SELECT COALESCE(SUM(stock * cost_price), 0) AS persediaan FROM products`);
-      const persediaan = parseFloat(resPersediaan.rows[0].persediaan);
-      const totalAset = kasBank + piutangUsaha + persediaan;
-
-      const resHutang = await client.query(`
-        SELECT COALESCE(SUM(total - paid_amount), 0) AS hutang FROM purchase_orders
-        WHERE status NOT IN ('Selesai', 'Dibatalkan', 'Batal') AND DATE(date) <= ?
-      `, [endDate]);
-      const hutangUsaha = parseFloat(resHutang.rows[0].hutang);
-
-      const resModal = await client.query(`SELECT value FROM settings WHERE \`key\` = 'modal_pemilik'`);
-      const modalPemilik = parseFloat(resModal.rows[0]?.value || 0);
-      const labaDitahan = totalAset - hutangUsaha - modalPemilik;
-      const totalPasiva = hutangUsaha + modalPemilik + labaDitahan;
-
-      const selisih = Math.abs(totalAset - totalPasiva);
-      const balanced = selisih < 1;
+      // 2. Neraca (tanpa plug)
+      const neracaRec = await computeBalanceSheetAsOf(client, { bulan: month, tahun: year, isAdmin: true });
+      const selisih = Math.abs(neracaRec.selisih || 0);
+      const balanced = neracaRec.is_balanced;
 
       if (!balanced) {
         allBalanced = false;
@@ -9854,7 +10193,7 @@ async function runDailyReconciliation() {
 
       // Check Integritas Data
       const invLunasRes = await client.query(`
-        SELECT COUNT(*) AS count FROM sales_invoices WHERE status = 'Lunas' AND paid_amount < total - 1
+        SELECT COUNT(*) AS count FROM sales_invoices WHERE status = 'Lunas' AND (paid_amount + COALESCE(return_amount, 0)) < total - 1
       `);
       const invLunasCount = parseInt(invLunasRes.rows[0]?.count || 0);
       if (invLunasCount > 0) {
@@ -11090,9 +11429,9 @@ app.post('/api/invoices/:id/returns', authenticateToken, authorizeRoles('admin',
       const snapshotCost = origHpp > 0 ? origHpp : origSnap;
       const itemSubtotal = origPrice * qty;
 
-      // Net proportional refund
+      // Net proportional refund (bulat Rupiah konsisten dengan pembulatan PPN invoice)
       const netAfterDiscount = itemSubtotal * (1 - discountRatio);
-      const itemRefund = netAfterDiscount * (1 + taxRatio);
+      const itemRefund = Math.round(netAfterDiscount * (1 + taxRatio));
 
       totalRefund += itemRefund;
 
@@ -11563,7 +11902,7 @@ app.post('/api/purchases/:id/returns', authenticateToken, authorizeRoles('admin'
       const origCost = parseFloat(orig.cost || 0);
       const itemSubtotal = origCost * qty;
       const netAfterDiscount = itemSubtotal * (1 - discountRatio);
-      const itemRefund = netAfterDiscount * (1 + taxRatio);
+      const itemRefund = Math.round(netAfterDiscount * (1 + taxRatio));
 
       totalRefund += itemRefund;
 

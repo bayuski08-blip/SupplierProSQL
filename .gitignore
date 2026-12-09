@@ -4,4 +4,16 @@ node_modules/
 *.db
 *.db-shm
 *.db-wal
-/scripts
+*test*.js
+*verify*.js
+test_cdp.js
+test_create_35.js
+test_edge_cases_pagination.js
+test_import_outstanding.js
+test_invoice_35items_a4.pdf
+test_invoice_6items_a4.pdf
+test_invoice_6items_a5.pdf
+test_pagination.js
+test_po.js
+test_pricelist_backend.js
+test_pricelist_comprehensive.js

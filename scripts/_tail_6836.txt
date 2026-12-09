@@ -1,0 +1,750 @@
+﻿            method: 'PUT',
+            headers: getAuthHeaders(),
+            body: JSON.stringify({ items })
+        });
+        const data = await res.json();
+        if (res.ok) {
+            closeModal('modal-add-pricelist-products');
+            showToast(`${items.length} produk berhasil ditambahkan ke Special Price!`, 'success');
+            await openPricelistDetail(id);
+            await fetchPricelists();
+        } else {
+            showToast(data.error || 'Gagal menyimpan item ke Special Price', 'error');
+        }
+    } catch (err) {
+        showToast('Gagal menyimpan', 'error');
+    }
+}
+
+// ── Modal CSV Import ──────────────────────────────────────────────────────
+function openPricelistCsvModal() {
+    plCsvParsedRows = [];
+    const previewContainer = document.getElementById('pl-csv-preview-container');
+    const previewBody = document.getElementById('pl-csv-preview-body');
+    const fileInp = document.getElementById('pl-csv-file-input');
+    const txtArea = document.getElementById('pl-csv-textarea');
+    const submitBtn = document.getElementById('btn-submit-csv-items');
+
+    if (previewContainer) previewContainer.style.display = 'none';
+    if (previewBody) previewBody.innerHTML = '';
+    if (fileInp) fileInp.value = '';
+    if (txtArea) txtArea.value = '';
+    if (submitBtn) submitBtn.disabled = true;
+
+    openModal('modal-import-pricelist-csv');
+}
+
+function downloadPricelistCsvTemplate() {
+    const lines = ['kode_produk,harga'];
+    const sample = PRODUCTS.slice(0, 5);
+    sample.forEach(p => {
+        lines.push(`${p.sku || p.id},${Math.round(p.price || 50000)}`);
+    });
+    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'template_pricelist.csv';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+}
+
+function handlePricelistCsvFile(event) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (e) => {
+        const text = e.target.result;
+        const txtArea = document.getElementById('pl-csv-textarea');
+        if (txtArea) txtArea.value = text;
+        parsePricelistCsvText(text);
+    };
+    reader.readAsText(file);
+}
+
+function parsePricelistCsvText(text) {
+    if (!text || !text.trim()) {
+        document.getElementById('pl-csv-preview-container').style.display = 'none';
+        document.getElementById('btn-submit-csv-items').disabled = true;
+        plCsvParsedRows = [];
+        return;
+    }
+
+    const lines = text.trim().split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    if (lines.length === 0) return;
+
+    // Detect delimiter: comma, semicolon, tab
+    const firstLine = lines[0];
+    let delimiter = ',';
+    if (firstLine.includes(';') && !firstLine.includes(',')) delimiter = ';';
+    else if (firstLine.includes('\t')) delimiter = '\t';
+
+    let startIndex = 0;
+    let codeCol = 0;
+    let priceCol = 1;
+
+    // Check if line 0 is a header
+    const headerCols = firstLine.split(delimiter).map(c => c.replace(/"/g, '').trim().toLowerCase());
+    const isHeader = headerCols.some(c => c.includes('kode') || c.includes('sku') || c.includes('product') || c.includes('harga') || c.includes('price'));
+    if (isHeader) {
+        startIndex = 1;
+        const foundCode = headerCols.findIndex(c => c.includes('kode') || c.includes('sku') || c.includes('product') || c === 'id');
+        const foundPrice = headerCols.findIndex(c => c.includes('harga') || c.includes('price'));
+        if (foundCode !== -1) codeCol = foundCode;
+        if (foundPrice !== -1) priceCol = foundPrice;
+    }
+
+    const previewBody = document.getElementById('pl-csv-preview-body');
+    const validBadge = document.getElementById('pl-csv-valid-badge');
+    const invalidBadge = document.getElementById('pl-csv-invalid-badge');
+    const submitBtn = document.getElementById('btn-submit-csv-items');
+
+    plCsvParsedRows = [];
+    let validCount = 0;
+    let invalidCount = 0;
+    const htmlRows = [];
+
+    // Map for deduplication (last write wins per Rule 7)
+    const dedupMap = new Map();
+
+    for (let i = startIndex; i < lines.length; i++) {
+        const rawLine = lines[i];
+        const cols = rawLine.split(delimiter).map(c => c.replace(/"/g, '').trim());
+        const codeInput = cols[codeCol] || '';
+        const priceInput = cols[priceCol] || '';
+
+        const lineNum = i + 1;
+        let isValid = true;
+        let errorReason = '';
+        let matchedProduct = null;
+
+        if (!codeInput) {
+            isValid = false;
+            errorReason = 'Kode produk kosong';
+        } else {
+            // Find in PRODUCTS by SKU or ID or Name
+            matchedProduct = PRODUCTS.find(p =>
+                (p.sku && p.sku.toLowerCase() === codeInput.toLowerCase()) ||
+                (p.id && p.id.toLowerCase() === codeInput.toLowerCase()) ||
+                p.name.toLowerCase() === codeInput.toLowerCase()
+            );
+            if (!matchedProduct) {
+                isValid = false;
+                errorReason = `Produk '${codeInput}' tidak ditemukan di master`;
+            }
+        }
+
+        const hargaNum = parseFloat(priceInput.replace(/[^\d.-]/g, ''));
+        if (isValid) {
+            if (isNaN(hargaNum) || hargaNum <= 0) {
+                isValid = false;
+                errorReason = 'Harga tidak valid (harus angka > 0)';
+            }
+        }
+
+        if (isValid && matchedProduct) {
+            validCount++;
+            dedupMap.set(matchedProduct.id, {
+                product_id: matchedProduct.id,
+                harga: hargaNum,
+                name: matchedProduct.name,
+                code: codeInput
+            });
+            htmlRows.push(`
+                <tr style="background:#f0fdf4;">
+                    <td style="font-size:0.8rem; color:var(--gray-500);">${lineNum}</td>
+                    <td style="font-weight:600; font-size:0.85rem;">${codeInput}</td>
+                    <td style="font-weight:500;">${matchedProduct.name}</td>
+                    <td style="text-align:right; font-weight:600; color:var(--emerald-600);">${rp(hargaNum)}</td>
+                    <td><span class="badge-status aman">Valid</span></td>
+                </tr>
+            `);
+        } else {
+            invalidCount++;
+            htmlRows.push(`
+                <tr style="background:#fef2f2;">
+                    <td style="font-size:0.8rem; color:var(--gray-500);">${lineNum}</td>
+                    <td style="font-weight:600; font-size:0.85rem;">${codeInput || '-'}</td>
+                    <td style="color:var(--gray-400);">${matchedProduct?.name || '—'}</td>
+                    <td style="text-align:right; color:var(--gray-400);">${priceInput || '—'}</td>
+                    <td><span class="badge-status bad" style="font-size:0.75rem;">${errorReason}</span></td>
+                </tr>
+            `);
+        }
+    }
+
+    plCsvParsedRows = Array.from(dedupMap.values());
+
+    if (previewBody) previewBody.innerHTML = htmlRows.join('');
+    if (validBadge) validBadge.textContent = `${validCount} baris valid (${plCsvParsedRows.length} produk unik)`;
+    if (invalidBadge) invalidBadge.textContent = `${invalidCount} baris error`;
+
+    const previewContainer = document.getElementById('pl-csv-preview-container');
+    if (previewContainer) previewContainer.style.display = 'block';
+
+    if (submitBtn) {
+        submitBtn.disabled = plCsvParsedRows.length === 0;
+        submitBtn.innerHTML = `<i data-lucide="check-circle"></i> Simpan ${plCsvParsedRows.length} Item Valid`;
+    }
+    if (window.lucide) lucide.createIcons();
+}
+
+async function submitPricelistCsvItems() {
+    const id = activePricelistId;
+    if (!id || plCsvParsedRows.length === 0) return;
+
+    const items = plCsvParsedRows.map(r => ({ product_id: r.product_id, harga: r.harga }));
+
+    try {
+        const res = await fetch(`/api/pricelists/${id}/items`, {
+            method: 'PUT',
+            headers: getAuthHeaders(),
+            body: JSON.stringify({ items })
+        });
+        const data = await res.json();
+        if (res.ok) {
+            closeModal('modal-import-pricelist-csv');
+            showToast(`${items.length} produk berhasil diimpor ke Special Price!`, 'success');
+            plCsvParsedRows = [];
+            await openPricelistDetail(id);
+            await fetchPricelists();
+        } else {
+            showToast(data.error || 'Gagal menyimpan item import', 'error');
+        }
+    } catch (err) {
+        showToast('Gagal mengimpor CSV', 'error');
+    }
+}
+
+// ── Modal Bulk Percent ─────────────────────────────────────────────────────
+function openPricelistBulkPercentModal() {
+    const id = activePricelistId;
+    if (!id) return;
+    const checked = document.querySelectorAll('.pl-item-chk:checked');
+    const targetSelect = document.getElementById('bulk-percent-target');
+    if (targetSelect) {
+        targetSelect.value = checked.length > 0 ? 'selected' : 'all';
+    }
+    const valInp = document.getElementById('bulk-percent-value');
+    if (valInp && !valInp.value) valInp.value = '90';
+    openModal('modal-pricelist-bulk-percent');
+}
+
+async function applyPricelistBulkPercent() {
+    const id = activePricelistId;
+    if (!id || !pricelistDetailData?.items?.length) return;
+
+    if (validBadge) validBadge.textContent = `${validCount} baris valid (${plCsvParsedRows.length} produk unik)`;
+    if (invalidBadge) invalidBadge.textContent = `${invalidCount} baris error`;
+
+
+    if (isNaN(pct) || pct <= 0) {
+        showToast('Masukkan persentase yang valid (> 0)', 'warning');
+        return;
+    }
+
+    const checkedIds = new Set(Array.from(document.querySelectorAll('.pl-item-chk:checked')).map(c => c.value));
+
+    let targetItems = pricelistDetailData.items;
+    if (target === 'selected') {
+        targetItems = targetItems.filter(i => checkedIds.has(i.product_id));
+        if (targetItems.length === 0) {
+            showToast('Tidak ada produk yang dicentang di tabel', 'warning');
+            return;
+        }
+    }
+
+    const items = targetItems.map(item => {
+        const master = parseFloat(item.harga_master || 0);
+        let calcPrice = master * (pct / 100);
+        if (round > 1) {
+            calcPrice = Math.round(calcPrice / round) * round;
+        } else {
+            calcPrice = Math.round(calcPrice);
+        }
+        calcPrice = Math.max(1, calcPrice);
+        return { product_id: item.product_id, harga: calcPrice };
+    });
+
+    try {
+        const res = await fetch(`/api/pricelists/${id}/items`, {
+            method: 'PUT',
+            headers: getAuthHeaders(),
+            body: JSON.stringify({ items })
+        });
+        const data = await res.json();
+        if (res.ok) {
+            closeModal('modal-pricelist-bulk-percent');
+            showToast(`Harga massal berhasil diterapkan ke ${items.length} produk (${pct}% dari master)`, 'success');
+            await openPricelistDetail(id);
+        } else {
+            showToast(data.error || 'Gagal mengubah harga', 'error');
+        }
+    } catch (err) {
+        showToast('Gagal memperbarui harga', 'error');
+    }
+}
+
+// ── Search & Filter Bindings ───────────────────────────────────────────────
+document.getElementById('pricelist-search')?.addEventListener('input', () => renderPricelistsTable());
+document.getElementById('pricelist-status-filter')?.addEventListener('change', () => renderPricelistsTable());
+
+// ── Backward-compatibility aliases ─────────────────────────────────────────
+window.saveCreatePricelist = submitCreatePricelist;
+window.saveEditPricelist = submitEditPricelist;
+window.duplicatePricelist = openDuplicatePricelistModal;
+window.saveAddPricelistProducts = submitAddPricelistProducts;
+window.importPricelistCsv = submitPricelistCsvItems;
+
+
+
+// ==========================================================================
+// PIUTANG SELECTION & EXPORT PDF (TASK 6)
+// ==========================================================================
+let selectedPiutangIds = new Set();
+
+function onPiutangCheckboxChange(cb, id) {
+    if (cb.checked) {
+        selectedPiutangIds.add(String(id));
+    } else {
+        selectedPiutangIds.delete(String(id));
+    }
+    updateCheckAllPiutangState();
+    updateExportPdfButton();
+}
+
+function toggleSelectAllPiutang(masterCheckbox) {
+    const isChecked = masterCheckbox.checked;
+    const itemCheckboxes = document.querySelectorAll('.check-piutang-item:not(:disabled)');
+    itemCheckboxes.forEach(cb => {
+        cb.checked = isChecked;
+        if (isChecked) {
+            selectedPiutangIds.add(String(cb.value));
+        } else {
+            selectedPiutangIds.delete(String(cb.value));
+        }
+    });
+    updateExportPdfButton();
+}
+
+function updateCheckAllPiutangState() {
+    const masterCheckbox = document.getElementById('check-all-piutang');
+    if (!masterCheckbox) return;
+    const itemCheckboxes = Array.from(document.querySelectorAll('.check-piutang-item:not(:disabled)'));
+    if (itemCheckboxes.length === 0) {
+        masterCheckbox.checked = false;
+        masterCheckbox.indeterminate = false;
+        return;
+    }
+    const checkedCount = itemCheckboxes.filter(cb => cb.checked).length;
+    masterCheckbox.checked = checkedCount === itemCheckboxes.length;
+    masterCheckbox.indeterminate = checkedCount > 0 && checkedCount < itemCheckboxes.length;
+}
+
+function updateExportPdfButton() {
+    const btn = document.getElementById('btn-export-pdf-piutang');
+    if (!btn) return;
+    const count = selectedPiutangIds.size;
+    if (count > 0) {
+        btn.disabled = false;
+        btn.innerHTML = `<i data-lucide="file-text"></i> Export PDF (${count})`;
+    } else {
+        btn.disabled = true;
+        btn.innerHTML = `<i data-lucide="file-text"></i> Export PDF`;
+    }
+    if (typeof lucide !== 'undefined') lucide.createIcons();
+}
+
+async function exportPiutangPDF() {
+    if (selectedPiutangIds.size === 0) {
+        showToast('Pilih minimal satu invoice piutang untuk diekspor ke PDF!', 'warning');
+        return;
+    }
+
+    const btn = document.getElementById('btn-export-pdf-piutang');
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = `<i data-lucide="loader" class="animate-spin"></i> Menyiapkan PDF...`;
+        if (typeof lucide !== 'undefined') lucide.createIcons();
+    }
+
+    try {
+        const res = await fetch('/api/finance/receivables/export-pdf', {
+            method: 'POST',
+            headers: {
+                ...getAuthHeaders(),
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({ ids: Array.from(selectedPiutangIds) })
+        });
+
+        if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            showToast('Gagal membuat PDF: ' + (err.error || 'Terjadi kesalahan'), 'error');
+            return;
+        }
+
+        const blob = await res.blob();
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        const nowStr = new Date().toISOString().slice(0, 10);
+        a.download = `Laporan_Piutang_SupplierPro_${nowStr}.pdf`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.URL.revokeObjectURL(url);
+
+        showToast('PDF Laporan Piutang berhasil di-download', 'success');
+
+        // Reset selection after successful export
+        selectedPiutangIds.clear();
+        updateCheckAllPiutangState();
+        updateExportPdfButton();
+        const checkboxes = document.querySelectorAll('.check-piutang-item');
+        checkboxes.forEach(cb => { cb.checked = false; });
+    } catch (err) {
+        console.error('Error exporting PDF:', err);
+        showToast('Gagal mendownload PDF', 'error');
+    } finally {
+        if (btn) {
+            updateExportPdfButton();
+        }
+    }
+}
+
+// Outstanding Invoice Delete handlers (Task 6)
+function confirmDeleteOutstandingInvoice(id, paid) {
+    const idInput = document.getElementById('delete-outstanding-id');
+    const paidInput = document.getElementById('delete-outstanding-paid');
+    const textEl = document.getElementById('delete-outstanding-text');
+    const alertEl = document.getElementById('delete-outstanding-alert');
+    const alertText = document.getElementById('delete-outstanding-alert-text');
+
+    if (idInput) idInput.value = id;
+    if (paidInput) paidInput.value = paid || 0;
+    if (textEl) {
+        textEl.innerHTML = `Apakah Anda yakin ingin menghapus invoice outstanding <strong>${id}</strong>?`;
+    }
+
+    const paidNum = parseFloat(paid || 0);
+    if (paidNum > 0) {
+        if (alertEl) alertEl.style.display = 'block';
+        if (alertText) {
+            alertText.innerHTML = `<strong>PERHATIAN:</strong> Invoice ini sudah memiliki pembayaran/cicilan sebesar <strong>${rp(paidNum)}</strong>. Menghapus invoice ini akan membatalkan seluruh catatan cicilan dan membalikkan arus kas terkait!`;
+        }
+    } else {
+        if (alertEl) alertEl.style.display = 'none';
+    }
+
+    if (typeof lucide !== 'undefined') lucide.createIcons();
+    openModal('modal-delete-outstanding');
+}
+
+async function executeDeleteOutstandingInvoice() {
+    const id = document.getElementById('delete-outstanding-id')?.value;
+    if (!id) return;
+
+    const btn = document.getElementById('btn-confirm-delete-outstanding');
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = 'Menghapus...';
+    }
+
+    try {
+        const res = await fetch(`/api/finance/receivables/${encodeURIComponent(id)}`, {
+            method: 'DELETE',
+            headers: getAuthHeaders()
+        });
+
+        const data = await res.json();
+        if (res.ok) {
+            closeModal('modal-delete-outstanding');
+            showToast('Invoice outstanding berhasil dihapus', 'success');
+            notifyDataChange('invoice_delete');
+            selectedPiutangIds.delete(String(id));
+            await fetchPiutang();
+            if (typeof fetchInvoices === 'function') await fetchInvoices();
+        } else {
+            showToast('Gagal menghapus: ' + (data.error || 'Terjadi kesalahan'), 'error');
+        }
+    } catch (err) {
+        console.error('Error deleting outstanding invoice:', err);
+        showToast('Gagal menghubungi server', 'error');
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = 'Ya, Hapus Invoice';
+        }
+    }
+}
+
+// ==========================================================================
+// BATCH C: HUTANG SELECTION, EXPORT PDF & DELETE OUTSTANDING (C3, C5)
+// ==========================================================================
+function onHutangCheckboxChange(cb, id) {
+    if (cb.checked) {
+        selectedHutangIds.add(String(id));
+    } else {
+        selectedHutangIds.delete(String(id));
+    }
+    updateCheckAllHutangState();
+    updateExportHutangPdfButton();
+}
+
+function toggleSelectAllHutang(masterCheckbox) {
+    const isChecked = masterCheckbox.checked;
+    const itemCheckboxes = document.querySelectorAll('.check-hutang-item:not(:disabled)');
+    itemCheckboxes.forEach(cb => {
+        cb.checked = isChecked;
+        if (isChecked) {
+            selectedHutangIds.add(String(cb.value));
+        } else {
+            selectedHutangIds.delete(String(cb.value));
+        }
+    });
+    updateExportHutangPdfButton();
+}
+
+function updateCheckAllHutangState() {
+    const masterCheckbox = document.getElementById('check-all-hutang');
+    if (!masterCheckbox) return;
+    const itemCheckboxes = Array.from(document.querySelectorAll('.check-hutang-item:not(:disabled)'));
+    if (itemCheckboxes.length === 0) {
+        masterCheckbox.checked = false;
+        masterCheckbox.indeterminate = false;
+        return;
+    }
+    const checkedCount = itemCheckboxes.filter(cb => cb.checked).length;
+    masterCheckbox.checked = checkedCount === itemCheckboxes.length;
+    masterCheckbox.indeterminate = checkedCount > 0 && checkedCount < itemCheckboxes.length;
+}
+
+function updateExportHutangPdfButton() {
+    const btn = document.getElementById('btn-export-pdf-hutang');
+    if (!btn) return;
+    const count = selectedHutangIds.size;
+    if (count > 0) {
+        btn.disabled = false;
+        btn.innerHTML = `<i data-lucide="file-text"></i> Export PDF (${count})`;
+    } else {
+        btn.disabled = true;
+        btn.innerHTML = `<i data-lucide="file-text"></i> Export PDF`;
+    }
+    if (typeof lucide !== 'undefined') lucide.createIcons();
+}
+
+async function exportHutangPDF() {
+    if (selectedHutangIds.size === 0) {
+        showToast('Pilih minimal satu hutang PO untuk diekspor ke PDF!', 'warning');
+        return;
+    }
+
+    const btn = document.getElementById('btn-export-pdf-hutang');
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = `<i data-lucide="loader" class="animate-spin"></i> Menyiapkan PDF...`;
+        if (typeof lucide !== 'undefined') lucide.createIcons();
+    }
+
+    try {
+        const res = await fetch('/api/finance/payables/export-pdf', {
+            method: 'POST',
+            headers: {
+                ...getAuthHeaders(),
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({ ids: Array.from(selectedHutangIds) })
+        });
+
+        if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            showToast('Gagal membuat PDF: ' + (err.error || 'Terjadi kesalahan'), 'error');
+            return;
+        }
+
+        const blob = await res.blob();
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        const nowStr = new Date().toISOString().slice(0, 10);
+        a.download = `Laporan_Hutang_SupplierPro_${nowStr}.pdf`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.URL.revokeObjectURL(url);
+
+        showToast('PDF Laporan Hutang berhasil di-download', 'success');
+
+        selectedHutangIds.clear();
+        updateCheckAllHutangState();
+        updateExportHutangPdfButton();
+        const checkboxes = document.querySelectorAll('.check-hutang-item');
+        checkboxes.forEach(cb => { cb.checked = false; });
+    } catch (err) {
+        console.error('Error exporting PDF:', err);
+        showToast('Gagal mendownload PDF', 'error');
+    } finally {
+        if (btn) {
+            updateExportHutangPdfButton();
+        }
+    }
+}
+
+// Outstanding Hutang Delete handlers (C3)
+function confirmDeleteOutstandingHutang(id, paid) {
+    const idInput = document.getElementById('delete-outstanding-hutang-id');
+    const paidInput = document.getElementById('delete-outstanding-hutang-paid');
+    const textEl = document.getElementById('delete-outstanding-hutang-text');
+    const alertEl = document.getElementById('delete-outstanding-hutang-alert');
+    const alertText = document.getElementById('delete-outstanding-hutang-alert-text');
+
+    if (idInput) idInput.value = id;
+    if (paidInput) paidInput.value = paid || 0;
+    if (textEl) {
+        textEl.innerHTML = `Apakah Anda yakin ingin menghapus hutang outstanding <strong>${id}</strong>?`;
+    }
+
+    const paidNum = parseFloat(paid || 0);
+    if (paidNum > 0) {
+        if (alertEl) alertEl.style.display = 'block';
+        if (alertText) {
+            alertText.innerHTML = `<strong>PERHATIAN:</strong> Hutang ini sudah memiliki pembayaran/cicilan sebesar <strong>${rp(paidNum)}</strong>. Menghapus hutang ini akan membatalkan seluruh catatan cicilan dan membalikkan arus kas terkait!`;
+        }
+    } else {
+        if (alertEl) alertEl.style.display = 'none';
+    }
+
+    if (typeof lucide !== 'undefined') lucide.createIcons();
+    openModal('modal-delete-outstanding-hutang');
+}
+
+async function executeDeleteOutstandingHutang() {
+    const id = document.getElementById('delete-outstanding-hutang-id')?.value;
+    if (!id) return;
+
+    const btn = document.getElementById('btn-confirm-delete-outstanding-hutang');
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = 'Menghapus...';
+    }
+
+    try {
+        const res = await fetch(`/api/finance/payables/${encodeURIComponent(id)}`, {
+            method: 'DELETE',
+            headers: getAuthHeaders()
+        });
+
+        const data = await res.json();
+        if (res.ok) {
+            closeModal('modal-delete-outstanding-hutang');
+            showToast('Hutang outstanding berhasil dihapus', 'success');
+            notifyDataChange('purchase_delete');
+            selectedHutangIds.delete(String(id));
+            await fetchHutang();
+            if (typeof fetchPurchases === 'function') await fetchPurchases();
+        } else {
+            showToast('Gagal menghapus: ' + (data.error || 'Terjadi kesalahan'), 'error');
+        }
+    } catch (err) {
+        console.error('Error deleting outstanding hutang:', err);
+        showToast('Gagal menghubungi server', 'error');
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = '<i data-lucide="trash-2"></i> Ya, Hapus';
+            if (typeof lucide !== 'undefined') lucide.createIcons();
+        }
+    }
+}
+
+// ==============================================================================
+// BATCH B: RETUR & STOCK MOVE MODULE (B1, B2, B3, B4.1, B4.2)
+// ==============================================================================
+
+// ---------- B3. Soft-Lock Management ----------
+let pendingSoftLockType = null;
+
+function promptSoftLockModal(targetType) {
+    pendingSoftLockType = targetType;
+    const targetInput = document.getElementById('softlock-target-type');
+    if (targetInput) targetInput.value = targetType;
+
+    const role = (localStorage.getItem('role') || 'kasir').toLowerCase();
+    const isAdmin = role === 'admin';
+    const adminSection = document.getElementById('softlock-admin-koreksi-section');
+    const btnKoreksi = document.getElementById('btn-softlock-continue-koreksi');
+    const reasonInput = document.getElementById('softlock-koreksi-reason');
+
+    if (adminSection) adminSection.style.display = isAdmin ? 'block' : 'none';
+    if (btnKoreksi) btnKoreksi.style.display = isAdmin ? 'inline-block' : 'none';
+    if (reasonInput) reasonInput.value = '';
+
+    openModal('modal-softlock-warning');
+}
+
+function handleSoftLockOpenReturn() {
+    closeModal('modal-softlock-warning');
+    if (pendingSoftLockType === 'invoice') {
+        openSalesReturnFromEditInvoice();
+    } else if (pendingSoftLockType === 'purchase') {
+        openPurchaseReturnFromEditPurchase();
+    }
+}
+
+function handleSoftLockContinueKoreksi() {
+    const role = (localStorage.getItem('role') || 'kasir').toLowerCase();
+    if (role !== 'admin') {
+        showToast('Hanya admin yang berwenang melanjutkan koreksi salah input!', 'error');
+        return;
+    }
+    const reasonInput = document.getElementById('softlock-koreksi-reason');
+    const reason = (reasonInput?.value || '').trim();
+    if (reason.length < 10) {
+        showToast('Alasan koreksi wajib diisi minimal 10 karakter!', 'warning');
+        if (reasonInput) reasonInput.focus();
+        return;
+    }
+
+    closeModal('modal-softlock-warning');
+    if (pendingSoftLockType === 'invoice') {
+        saveInvoiceEdits(true, reason);
+    } else if (pendingSoftLockType === 'purchase') {
+        savePurchase(true, true, reason);
+    }
+}
+
+// ---------- B1. Retur Penjualan ----------
+let currentSalesReturnInvoice = null;
+let currentSalesReturnItems = [];
+
+async function openSalesReturnFromEditInvoice() {
+    const invId = document.getElementById('edit-invoice-id')?.value;
+    if (!invId) return;
+    await openSalesReturnModal(invId);
+}
+
+async function openSalesReturnModal(invId) {
+    try {
+        const res = await fetch(`/api/invoices/${encodeURIComponent(invId)}/returns-form`, { headers: getAuthHeaders() });
+        if (!res.ok) {
+            showToast('Gagal memuat data retur invoice', 'error');
+            return;
+        }
+        const data = await res.json();
+        currentSalesReturnInvoice = data.invoice;
+        currentSalesReturnItems = data.items || [];
+
+        // Check if invoice cancelled
+        if ((currentSalesReturnInvoice.status || '').toLowerCase() === 'cancel' || (currentSalesReturnInvoice.status || '').toLowerCase() === 'batal') {
+            showToast('Invoice yang dibatalkan tidak dapat diretur.', 'warning');
+            return;
+        }
+
+        // Fill header info
+        const role = (localStorage.getItem('role') || 'kasir').toLowerCase();
+        const canSeeFinance = role === 'admin' || role === 'finance' || role === 'owner';
+
+        document.getElementById('sales-return-invoice-id').value = currentSalesReturnInvoice.id;

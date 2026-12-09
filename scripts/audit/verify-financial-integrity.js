@@ -3,20 +3,49 @@
  * Checks all 10 Cross-Reconciliation Identities on the target database (default: supplierpro_clone).
  * Usage:
  *   node scripts/audit/verify-financial-integrity.js                 (runs against supplierpro_clone)
- *   node scripts/audit/verify-financial-integrity.js --db=supplierpro (runs read-only against supplierpro)
+ *   node scripts/audit/verify-financial-integrity.js --db=env        (runs read-only against .env DATABASE_URL / DB_NAME)
+ *   node scripts/audit/verify-financial-integrity.js --db=supplierpro (runs read-only against named DB)
  */
 const { spawn } = require('child_process');
 const mysql = require('mysql2/promise');
 const path = require('path');
+require('dotenv').config({ path: path.join(__dirname, '..', '..', '.env') });
 const jwt = require('jsonwebtoken');
 
 const args = process.argv.slice(2);
 const dbArg = args.find(a => a.startsWith('--db='));
-const targetDb = dbArg ? dbArg.split('=')[1] : 'supplierpro_clone';
+const requestedDb = dbArg ? dbArg.split('=')[1] : 'supplierpro_clone';
+
+function resolveDbConfig(target) {
+  let host = process.env.DB_HOST || '127.0.0.1';
+  let port = parseInt(process.env.DB_PORT, 10) || 3306;
+  let user = process.env.DB_USER || 'root';
+  let password = process.env.DB_PASSWORD || '';
+  let database = process.env.DB_NAME || 'supplierpro';
+
+  if (process.env.DATABASE_URL) {
+    try {
+      const u = new URL(process.env.DATABASE_URL);
+      host = u.hostname || host;
+      port = parseInt(u.port, 10) || port;
+      user = decodeURIComponent(u.username || user);
+      password = decodeURIComponent(u.password || password);
+      const dbFromUrl = u.pathname.replace(/^\//, '');
+      if (dbFromUrl) database = dbFromUrl;
+    } catch (_) {}
+  }
+  if (target && target !== 'env') {
+    database = target;
+  }
+  return { host, port, user, password, database };
+}
+
+const dbCfg = resolveDbConfig(requestedDb);
+const targetDb = dbCfg.database;
 
 const TEST_PORT = 5098;
 const BASE_URL = `http://127.0.0.1:${TEST_PORT}`;
-const DB_URL = `mysql://${process.env.DB_USER || 'root'}:${process.env.DB_PASSWORD || ''}@${process.env.DB_HOST || '127.0.0.1'}:${process.env.DB_PORT || 3306}/${targetDb}`;
+const DB_URL = `mysql://${encodeURIComponent(dbCfg.user)}:${encodeURIComponent(dbCfg.password)}@${dbCfg.host}:${dbCfg.port}/${dbCfg.database}`;
 const JWT_SECRET = process.env.JWT_SECRET || 'supplierpro_secret_key_demo';
 
 const adminToken = jwt.sign({ id: 1, username: 'admin', role: 'admin', name: 'Administrator' }, JWT_SECRET, { expiresIn: '1h' });
@@ -26,7 +55,7 @@ const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
 async function startServer() {
   const serverPath = path.join(__dirname, '..', '..', 'server.js');
-  serverProc = spawn('node', [serverPath], {
+  serverProc = spawn(process.execPath, [serverPath], {
     cwd: path.join(__dirname, '..', '..'),
     env: { ...process.env, PORT: String(TEST_PORT), DATABASE_URL: DB_URL, DB_NAME: targetDb, JWT_SECRET },
     stdio: ['ignore', 'pipe', 'pipe']
@@ -52,13 +81,7 @@ async function apiGet(ep) {
 
 async function main() {
   await startServer();
-  const db = await mysql.createConnection({
-    host: process.env.DB_HOST || '127.0.0.1',
-    port: parseInt(process.env.DB_PORT, 10) || 3306,
-    user: process.env.DB_USER || 'root',
-    password: process.env.DB_PASSWORD || '',
-    database: targetDb
-  });
+  const db = await mysql.createConnection(dbCfg);
 
   try {
     const todayWITA = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Makassar' }).format(new Date());

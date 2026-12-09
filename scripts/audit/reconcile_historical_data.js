@@ -5,23 +5,47 @@
  * Usage:
  *   node scripts/audit/reconcile_historical_data.js                      (dry-run on supplierpro_clone)
  *   node scripts/audit/reconcile_historical_data.js --apply              (apply on supplierpro_clone)
- *   node scripts/audit/reconcile_historical_data.js --target=supplierpro --apply  (apply on production AFTER backup)
+ *   node scripts/audit/reconcile_historical_data.js --target=env         (dry-run using .env DATABASE_URL / DB_NAME)
+ *   node scripts/audit/reconcile_historical_data.js --target=env --apply (apply on production from .env AFTER backup)
  */
+const path = require('path');
+require('dotenv').config({ path: path.join(__dirname, '..', '..', '.env') });
 const mysql = require('mysql2/promise');
 
 const args = process.argv.slice(2);
 const applyMode = args.includes('--apply');
 const targetArg = args.find(a => a.startsWith('--target='));
-const targetDb = targetArg ? targetArg.split('=')[1] : 'supplierpro_clone';
+const requestedTarget = targetArg ? targetArg.split('=')[1] : 'supplierpro_clone';
+
+function resolveDbConfig(target) {
+  let host = process.env.DB_HOST || '127.0.0.1';
+  let port = parseInt(process.env.DB_PORT, 10) || 3306;
+  let user = process.env.DB_USER || 'root';
+  let password = process.env.DB_PASSWORD || '';
+  let database = process.env.DB_NAME || 'supplierpro';
+
+  if (process.env.DATABASE_URL) {
+    try {
+      const u = new URL(process.env.DATABASE_URL);
+      host = u.hostname || host;
+      port = parseInt(u.port, 10) || port;
+      user = decodeURIComponent(u.username || user);
+      password = decodeURIComponent(u.password || password);
+      const dbFromUrl = u.pathname.replace(/^\//, '');
+      if (dbFromUrl) database = dbFromUrl;
+    } catch (_) {}
+  }
+  if (target && target !== 'env') {
+    database = target;
+  }
+  return { host, port, user, password, database };
+}
+
+const dbCfg = resolveDbConfig(requestedTarget);
+const targetDb = dbCfg.database;
 
 async function main() {
-  const conn = await mysql.createConnection({
-    host: process.env.DB_HOST || '127.0.0.1',
-    port: parseInt(process.env.DB_PORT, 10) || 3306,
-    user: process.env.DB_USER || 'root',
-    password: process.env.DB_PASSWORD || '',
-    database: targetDb
-  });
+  const conn = await mysql.createConnection(dbCfg);
 
   console.log(`=== REKONSILIASI DATA HISTORIS (${targetDb}) [${applyMode ? 'APPLY' : 'DRY-RUN'}] ===\n`);
 

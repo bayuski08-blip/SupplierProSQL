@@ -1546,8 +1546,9 @@ function renderSummaryCards() {
     // A1 & A2: Produk nonaktif TIDAK ikut dihitung di Stok Menipis
     const lowStockCount = DASHBOARD_SUMMARY?.lowStockCount ?? PRODUCTS.filter(p => (p.is_active !== 0 && p.is_active !== false) && p.stock <= p.minStock).length;
     const labaKotor = DASHBOARD_SUMMARY?.grossProfit ?? (totalOmzet * 0.28);
+    const stockValue = DASHBOARD_SUMMARY?.stockValue ?? PRODUCTS.reduce((s, p) => s + ((parseFloat(p.stock) || 0) * (parseFloat(p.cost_price) || 0)), 0);
     const ordersToday = DASHBOARD_SUMMARY?.ordersToday ?? (() => {
-        const today = new Date().toISOString().split('T')[0];
+        const today = getTodayWITA();
         return INVOICES.filter(i => (i.date || '').startsWith(today) && i.status && i.status.toLowerCase() !== 'batal').length;
     })();
     const activeCustomers = DASHBOARD_SUMMARY?.customerCount ?? CUSTOMERS.length;
@@ -1572,6 +1573,7 @@ function renderSummaryCards() {
             cards.push({ label: 'Omzet Bulan Ini', value: rpShort(totalOmzet), trend: 'Total penjualan', trendDir: 'up', icon: 'trending-up', color: 'blue' });
             cards.push({ label: 'Total Piutang', value: rpShort(totalPiutang), trend: totalPiutang > 0 ? 'Belum terbayar' : 'Semua lunas', trendDir: totalPiutang > 0 ? 'down' : 'up', icon: 'hand-coins', color: 'amber' });
             cards.push({ label: 'Laba Kotor', value: rpShort(labaKotor), trend: labaKotor >= 0 ? 'Revenue - HPP' : 'Rugi', trendDir: labaKotor >= 0 ? 'up' : 'down', icon: 'wallet', color: 'emerald' });
+            cards.push({ label: 'Nilai Stok', value: rpShort(stockValue), trend: 'Nilai persediaan', trendDir: 'up', icon: 'boxes', color: 'cyan' });
         }
 
         // Total Hutang: Admin & Gudang saja (C6 / A7: sesuai izin halaman Hutang)
@@ -2894,15 +2896,47 @@ async function renderBalance() {
         const cardStyle = 'background:white; border-radius:12px; border:1px solid var(--gray-200); padding:1.75rem;';
         const grandTotalStyle = 'display:flex; justify-content:space-between; align-items:center; padding:1.1rem 0; margin-top:1.25rem; border-top:2px solid var(--gray-300); font-weight:700; font-size:1.05rem;';
 
+        const isAdminRole = _role === 'admin';
+        const hasPpn = Boolean(d.ppn_enabled);
+        const asetRows = [
+            ['Kas &amp; Bank', rp(d.aset.kas_bank)],
+            ['Piutang Usaha', rp(d.aset.piutang_usaha)],
+            ['Persediaan Barang', rp(d.aset.persediaan)]
+        ];
+        if (Number(d.aset.deposit_vendor || 0) !== 0) asetRows.push(['Deposit ke Vendor', rp(d.aset.deposit_vendor)]);
+        if (hasPpn) asetRows.push(['PPN Masukan', rp(d.aset.ppn_masukan || 0)]);
+        if (Number(d.aset.aset_tetap || 0) !== 0) asetRows.push(['Aset Tetap', rp(d.aset.aset_tetap)]);
+
+        const liabRows = [
+            ['Hutang Usaha', rp(d.liabilitas.hutang_usaha)]
+        ];
+        if (hasPpn) liabRows.push(['PPN Keluaran', rp(d.liabilitas.ppn_keluaran || 0)]);
+        if (Number(d.liabilitas.deposit_pelanggan || 0) !== 0) liabRows.push(['Deposit Pelanggan', rp(d.liabilitas.deposit_pelanggan)]);
+        if (isAdminRole && Number(d.liabilitas.hutang_fee_customer || 0) !== 0) liabRows.push(['Cadangan Fee Customer', rp(d.liabilitas.hutang_fee_customer)]);
+        liabRows.push(['Hutang Lain-lain', rp(d.liabilitas.hutang_lain || 0)]);
+
+        const ekuitasRows = [
+            ['Modal Pemilik', rp(d.ekuitas.modal_pemilik)]
+        ];
+        if (isAdminRole && d.ekuitas.saldo_awal_ekuitas !== undefined) {
+            ekuitasRows.push(['Saldo Awal Migrasi', rp(d.ekuitas.saldo_awal_ekuitas)]);
+        }
+        ekuitasRows.push(['Laba Ditahan', `<span style="color:${(d.ekuitas.laba_ditahan || 0) >= 0 ? 'var(--emerald-600)' : 'var(--rose-600)'}">${rp(d.ekuitas.laba_ditahan || 0)}</span>`]);
+        if (d.ekuitas.laba_tahun_berjalan !== undefined) {
+            ekuitasRows.push(['Laba Tahun Berjalan', `<span style="color:${(d.ekuitas.laba_tahun_berjalan || 0) >= 0 ? 'var(--emerald-600)' : 'var(--rose-600)'}">${rp(d.ekuitas.laba_tahun_berjalan || 0)}</span>`]);
+        }
+
+        const renderSectionRows = (rows) => rows.map(([lbl, val], idx) =>
+            `<div style="${idx === rows.length - 1 ? lastRowStyle : rowStyle}"><span>${lbl}</span><span>${val}</span></div>`
+        ).join('');
+
         content.innerHTML = `
             <!-- ASET -->
             <div style="${cardStyle}">
                 <div style="${sectionTitleStyle}">Aset</div>
 
-                <div style="${subTitleStyle}">Aset Lancar</div>
-                <div style="${rowStyle}"><span>Kas &amp; Bank</span><span>${rp(d.aset.kas_bank)}</span></div>
-                <div style="${rowStyle}"><span>Piutang Usaha</span><span>${rp(d.aset.piutang_usaha)}</span></div>
-                <div style="${lastRowStyle}"><span>Persediaan Barang</span><span>${rp(d.aset.persediaan)}</span></div>
+                <div style="${subTitleStyle}">Aset Lancar &amp; Tetap</div>
+                ${renderSectionRows(asetRows)}
 
                 <div style="${totalRowStyle}"><span>Total Aset</span><span style="color:var(--indigo-600);">${rp(d.aset.total)}</span></div>
             </div>
@@ -2912,15 +2946,13 @@ async function renderBalance() {
                 <div style="${cardStyle}">
                     <div style="${sectionTitleStyle}">Liabilitas</div>
                     <div style="${subTitleStyle}">Kewajiban Lancar</div>
-                    <div style="${rowStyle}"><span>Hutang Usaha</span><span>${rp(d.liabilitas.hutang_usaha)}</span></div>
-                    <div style="${lastRowStyle}"><span>Hutang Lain-lain</span><span>${rp(d.liabilitas.hutang_lain)}</span></div>
+                    ${renderSectionRows(liabRows)}
                     <div style="${totalRowStyle}"><span>Total Liabilitas</span><span>${rp(d.liabilitas.total)}</span></div>
                 </div>
 
                 <div style="${cardStyle}">
                     <div style="${sectionTitleStyle}">Ekuitas</div>
-                    <div style="${rowStyle}"><span>Modal Pemilik</span><span>${rp(d.ekuitas.modal_pemilik)}</span></div>
-                    <div style="${lastRowStyle}"><span>Laba Ditahan</span><span style="color:${d.ekuitas.laba_ditahan >= 0 ? 'var(--emerald-600)' : 'var(--rose-600)'}">${rp(d.ekuitas.laba_ditahan)}</span></div>
+                    ${renderSectionRows(ekuitasRows)}
                     <div style="${totalRowStyle}"><span>Total Ekuitas</span><span>${rp(d.ekuitas.total)}</span></div>
 
                     <div style="${grandTotalStyle}">
@@ -2943,7 +2975,7 @@ async function renderBalance() {
                 statusEl.style.background = 'var(--rose-50)';
                 statusEl.style.color = 'var(--rose-700)';
                 statusEl.style.border = '1px solid var(--rose-200)';
-                statusEl.innerHTML = `<i data-lucide="alert-triangle"></i> Neraca Tidak Seimbang — Periksa kembali data transaksi`;
+                statusEl.innerHTML = `<i data-lucide="alert-triangle"></i> Neraca Tidak Seimbang — Selisih: ${rp(Math.abs(d.selisih || 0))}. Periksa kembali data transaksi`;
             }
             if (typeof lucide !== 'undefined') lucide.createIcons();
         }
@@ -8031,8 +8063,12 @@ async function fetchPiutang(page) {
         const tbody = document.getElementById('piutang-body');
         if (!tbody) return;
         tbody.innerHTML = rows.map(inv => {
-            const sisa = inv.total - inv.paid;
-            const isOverdue = sisa > 0 && inv.dueDate && inv.dueDate < today;
+            const sisa = (inv.sisa !== undefined && inv.sisa !== null)
+                ? parseFloat(inv.sisa)
+                : Math.max(0, (inv.total || 0) - (inv.paid || 0) - (inv.returnAmount || 0));
+            const isOverdue = (inv.isOverdue !== undefined)
+                ? Boolean(inv.isOverdue)
+                : (sisa > 0 && inv.dueDate && inv.dueDate < today);
             const statusLower = (inv.status || '').toLowerCase();
             const overdueBadge = isOverdue
                 ? '<span class="badge-status overdue" style="display:inline-flex;align-items:center;gap:3px;font-size:0.7rem;padding:2px 7px;margin-left:4px;vertical-align:middle;"><i data-lucide=\"clock\" style=\"width:11px;height:11px;\"></i> Lewat JT</span>'
@@ -11757,6 +11793,16 @@ async function loadCompanyProfile() {
         document.getElementById('settings-company-email').value = data.company_email || '';
         document.getElementById('settings-company-address').value = data.company_address || '';
 
+        const equitySec = document.getElementById('settings-equity-section');
+        const modalEl = document.getElementById('settings-modal-pemilik');
+        const saldoAwalEl = document.getElementById('settings-saldo-awal-ekuitas');
+        const isAdminRole = (localStorage.getItem('role') || '').toLowerCase() === 'admin';
+        if (equitySec) equitySec.style.display = isAdminRole ? '' : 'none';
+        if (isAdminRole) {
+            if (modalEl) modalEl.value = data.modal_pemilik || '0';
+            if (saldoAwalEl) saldoAwalEl.value = data.saldo_awal_ekuitas || '0';
+        }
+
         const previewEl = document.getElementById('settings-company-logo-preview');
         const hiddenEl = document.getElementById('settings-company-logo-base64');
         if (data.company_logo) {
@@ -11791,6 +11837,10 @@ async function saveCompanyProfile(e) {
             company_address: document.getElementById('settings-company-address').value,
             company_logo: document.getElementById('settings-company-logo-base64').value
         };
+        if ((localStorage.getItem('role') || '').toLowerCase() === 'admin') {
+            const modalEl = document.getElementById('settings-modal-pemilik');
+            if (modalEl) payload.modal_pemilik = String(parseFloat(modalEl.value) || 0);
+        }
 
         const res = await fetch('/api/settings', {
             method: 'POST',

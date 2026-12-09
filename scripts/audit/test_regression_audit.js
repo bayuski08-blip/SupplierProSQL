@@ -193,6 +193,25 @@ async function main() {
       await req('POST', '/api/settings', { ppn_enabled: 'true' }, 'admin');
     });
 
+    await test('9. Admin audit endpoints enforce 403 RBAC, one-time lock (409), and 10/10 integrity check', async () => {
+      for (const r of ['finance', 'gudang', 'kasir']) {
+        assert.strictEqual((await req('GET', '/api/admin/audit/status', null, r)).status, 403, `${r} blocked on /status`);
+        assert.strictEqual((await req('GET', '/api/admin/audit/reconcile-preview', null, r)).status, 403, `${r} blocked on /reconcile-preview`);
+        assert.strictEqual((await req('POST', '/api/admin/audit/reconcile-apply', {}, r)).status, 403, `${r} blocked on /reconcile-apply`);
+        assert.strictEqual((await req('GET', '/api/admin/audit/verify-integrity', null, r)).status, 403, `${r} blocked on /verify-integrity`);
+      }
+      const finSettings = (await req('GET', '/api/settings', null, 'finance')).json;
+      for (const k of Object.keys(finSettings || {})) {
+        assert(!k.startsWith('audit_2026_12_'), `finance /api/settings must omit ${k}`);
+      }
+      const st = await req('GET', '/api/admin/audit/status', null, 'admin');
+      assert(st.ok && st.json.alreadyReconciled === true, 'Reconcile lock recorded after apply');
+      const secondApply = await req('POST', '/api/admin/audit/reconcile-apply', {}, 'admin');
+      assert.strictEqual(secondApply.status, 409, 'Second reconcile-apply must return 409 conflict');
+      const ver = await req('GET', '/api/admin/audit/verify-integrity', null, 'admin');
+      assert(ver.ok && ver.json.allPassed === true && ver.json.passedCount === 10 && ver.json.totalCount === 10, `All 10 checks pass via API (got ${ver.json?.passedCount}/${ver.json?.totalCount})`);
+    });
+
     console.log(`\nALL ${passed} REGRESSION TESTS PASSED!`);
   } finally {
     await db.end();

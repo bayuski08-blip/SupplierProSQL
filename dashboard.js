@@ -11798,9 +11798,12 @@ async function loadCompanyProfile() {
         const saldoAwalEl = document.getElementById('settings-saldo-awal-ekuitas');
         const isAdminRole = (localStorage.getItem('role') || '').toLowerCase() === 'admin';
         if (equitySec) equitySec.style.display = isAdminRole ? '' : 'none';
+        const auditCard = document.getElementById('settings-audit-card');
+        if (auditCard) auditCard.style.display = isAdminRole ? '' : 'none';
         if (isAdminRole) {
             if (modalEl) modalEl.value = data.modal_pemilik || '0';
             if (saldoAwalEl) saldoAwalEl.value = data.saldo_awal_ekuitas || '0';
+            if (typeof loadAdminAuditStatus === 'function') loadAdminAuditStatus();
         }
 
         const previewEl = document.getElementById('settings-company-logo-preview');
@@ -16286,3 +16289,218 @@ window.resetHppLogFilter = resetHppLogFilter;
 window.toggleAllHppPreviewInvoices = toggleAllHppPreviewInvoices;
 window.closeHppPreviewModal = closeHppPreviewModal;
 window.confirmHppPreview = confirmHppPreview;
+
+
+// ==========================================================================
+// AUDIT & INTEGRITAS KEUANGAN PANEL (KHUSUS ADMIN)
+// ==========================================================================
+function setAuditReconcileLockUi(alreadyReconciled, reconciledAt, reconciledBy) {
+    const badge = document.getElementById('audit-reconcile-badge');
+    const applyBtn = document.getElementById('btn-audit-apply');
+    if (badge) {
+        if (alreadyReconciled) {
+            badge.style.background = '#dcfce7';
+            badge.style.color = '#166534';
+            badge.textContent = reconciledAt
+                ? `Terkunci / Selesai (${reconciledAt})`
+                : 'Terkunci / Selesai';
+        } else {
+            badge.style.background = '#fef3c7';
+            badge.style.color = '#92400e';
+            badge.textContent = 'Belum Dijalankan';
+        }
+    }
+    if (applyBtn) {
+        if (alreadyReconciled) {
+            applyBtn.disabled = true;
+            applyBtn.style.display = 'none';
+        } else {
+            applyBtn.disabled = false;
+            applyBtn.style.display = '';
+        }
+    }
+    if (reconciledBy && badge && alreadyReconciled) {
+        badge.title = `Dijalankan oleh: ${reconciledBy}`;
+    }
+}
+
+function renderAuditReconcileReport(report) {
+    const out = document.getElementById('audit-reconcile-output');
+    if (!out || !report) return;
+    const isApply = report.mode === 'APPLY';
+    const actionsHtml = (report.actions || []).map(a => {
+        let summaryVal = '';
+        if (Array.isArray(a.ids)) {
+            summaryVal = a.ids.length ? `${a.ids.length} (${a.ids.join(', ')})` : '0';
+        } else if (Array.isArray(a.products)) {
+            summaryVal = a.products.length ? `${a.products.length} produk (${a.products.map(p => `${p.id}: ${p.stock}`).join(', ')})` : '0';
+        } else if (a.total_amt !== undefined) {
+            summaryVal = `${a.count} baris (${rp(a.total_amt)})`;
+        } else if (a.inv_count !== undefined) {
+            summaryVal = `Invoice: ${a.inv_count}, Kas ganda: ${a.ct_cancel_count}`;
+        } else {
+            summaryVal = `${a.count ?? 0}`;
+        }
+        return `<li style="margin-bottom:4px;"><span>${escapeHtml(a.label || a.step)}:</span> <strong>${escapeHtml(summaryVal)}</strong></li>`;
+    }).join('');
+
+    const before = report.before || {};
+    const after = report.after || {};
+    const hasAfter = after && Object.keys(after).length > 0;
+
+    out.style.display = 'block';
+    out.innerHTML = `
+        <div style="background:white; border:1px solid var(--gray-200); border-radius:6px; padding:10px 12px; font-size:0.8rem;">
+            <div style="font-weight:700; color:var(--gray-800); margin-bottom:6px;">
+                ${isApply ? 'Hasil Eksekusi Rekonsiliasi' : 'Hasil Preview (Dry-Run — Belum Mengubah Data)'}
+            </div>
+            <ul style="margin:0 0 8px 18px; padding:0; color:var(--gray-700);">${actionsHtml}</ul>
+            <div style="display:flex; flex-wrap:wrap; gap:12px; border-top:1px solid var(--gray-100); padding-top:8px; color:var(--gray-700);">
+                <span>Kas Net Sebelum: <strong>${rp(before.kas_net || 0)}</strong></span>
+                ${hasAfter ? `<span>Kas Net Sesudah: <strong style="color:#166534;">${rp(after.kas_net || 0)}</strong></span>` : ''}
+                ${report.saldo_awal_ekuitas_computed !== undefined ? `<span>Saldo Awal Ekuitas Dibekukan: <strong style="color:#1d4ed8;">${rp(report.saldo_awal_ekuitas_computed)}</strong></span>` : ''}
+            </div>
+        </div>`;
+}
+
+async function loadAdminAuditStatus() {
+    if ((localStorage.getItem('role') || '').toLowerCase() !== 'admin') return;
+    try {
+        const res = await fetch('/api/admin/audit/status', { headers: getAuthHeaders() });
+        if (!res.ok) return;
+        const json = await res.json();
+        setAuditReconcileLockUi(json.alreadyReconciled, json.reconciledAt, json.reconciledBy);
+        if (json.alreadyReconciled && json.savedReport) {
+            renderAuditReconcileReport(json.savedReport);
+        }
+    } catch (err) {
+        console.error('loadAdminAuditStatus error:', err);
+    }
+}
+
+async function runAdminAuditPreview() {
+    const btn = document.getElementById('btn-audit-preview');
+    if (btn) btn.disabled = true;
+    try {
+        const res = await fetch('/api/admin/audit/reconcile-preview', { headers: getAuthHeaders() });
+        const json = await res.json();
+        if (!res.ok) throw new Error(json.error || 'Gagal memuat preview rekonsiliasi');
+        setAuditReconcileLockUi(json.report.alreadyReconciled, json.report.reconciledAt, json.report.reconciledBy);
+        renderAuditReconcileReport(json.report);
+        showToast('Preview diagnosa selesai dimuat', 'info');
+    } catch (err) {
+        showToast(err.message || 'Gagal menjalankan preview', 'error');
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function runAdminAuditApply() {
+    const applyBtn = document.getElementById('btn-audit-apply');
+    const executeApply = async () => {
+        if (applyBtn) applyBtn.disabled = true;
+        try {
+            const res = await fetch('/api/admin/audit/reconcile-apply', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', ...getAuthHeaders() }
+            });
+            const json = await res.json();
+            if (!res.ok) {
+                if (json.alreadyReconciled) {
+                    await loadAdminAuditStatus();
+                }
+                throw new Error(json.error || 'Gagal mengeksekusi rekonsiliasi');
+            }
+            setAuditReconcileLockUi(true, json.report.reconciledAt, json.report.reconciledBy);
+            renderAuditReconcileReport(json.report);
+            showToast('Rekonsiliasi historis selesai & berhasil dikunci', 'success');
+            if (typeof loadCompanyProfile === 'function') await loadCompanyProfile();
+            await runAdminVerifyIntegrity();
+        } catch (err) {
+            showToast(err.message || 'Gagal menjalankan rekonsiliasi', 'error');
+            if (applyBtn && applyBtn.style.display !== 'none') applyBtn.disabled = false;
+        }
+    };
+
+    showConfirmDialog({
+        title: 'Konfirmasi Rekonsiliasi Data Historis (1×)',
+        message: 'Proses ini membersihkan data anomali lama (opname kas non-kas, double payment INV-2026-09-00003, invoice tes, stok negatif, paid_date kosong) dan membekukan Saldo Awal Ekuitas. Pastikan Anda SUDAH melakukan Backup DB di hPanel/phpMyAdmin sebelum melanjutkan.',
+        confirmText: 'Ya, Saya Sudah Backup & Jalankan',
+        cancelText: 'Batal',
+        onConfirm: executeApply
+    });
+}
+
+async function runAdminVerifyIntegrity() {
+    const btn = document.getElementById('btn-audit-verify');
+    const badge = document.getElementById('audit-verify-badge');
+    const out = document.getElementById('audit-verify-output');
+    const monthEl = document.getElementById('audit-verify-month');
+    if (btn) btn.disabled = true;
+    try {
+        let qs = '';
+        if (monthEl && monthEl.value && /^\d{4}-\d{2}$/.test(monthEl.value)) {
+            const [y, m] = monthEl.value.split('-');
+            qs = `?bulan=${parseInt(m, 10)}&tahun=${parseInt(y, 10)}`;
+        }
+        const res = await fetch(`/api/admin/audit/verify-integrity${qs}`, { headers: getAuthHeaders() });
+        const json = await res.json();
+        if (!res.ok) throw new Error(json.error || 'Gagal memverifikasi integritas keuangan');
+
+        if (badge) {
+            badge.style.background = json.allPassed ? '#dcfce7' : '#fee2e2';
+            badge.style.color = json.allPassed ? '#166534' : '#991b1b';
+            badge.textContent = `${json.passedCount}/${json.totalCount} ${json.allPassed ? 'LULUS' : 'ADA SELISIH'}`;
+        }
+
+        if (out) {
+            const rowsHtml = (json.checks || []).map(c => {
+                const pill = c.passed
+                    ? '<span style="background:#dcfce7;color:#166534;padding:1px 7px;border-radius:9999px;font-weight:700;font-size:0.72rem;">LULUS</span>'
+                    : '<span style="background:#fee2e2;color:#991b1b;padding:1px 7px;border-radius:9999px;font-weight:700;font-size:0.72rem;">GAGAL</span>';
+                return `
+                    <tr>
+                        <td style="padding:5px 6px; border-bottom:1px solid var(--gray-100);">#${c.id}</td>
+                        <td style="padding:5px 6px; border-bottom:1px solid var(--gray-100);">${escapeHtml(c.label)}</td>
+                        <td style="padding:5px 6px; border-bottom:1px solid var(--gray-100); text-align:right; white-space:nowrap;">${rp(c.diff)}</td>
+                        <td style="padding:5px 6px; border-bottom:1px solid var(--gray-100); text-align:center;">${pill}</td>
+                    </tr>`;
+            }).join('');
+
+            out.style.display = 'block';
+            out.innerHTML = `
+                <div style="background:white; border:1px solid var(--gray-200); border-radius:6px; padding:10px 12px; font-size:0.78rem;">
+                    <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px; margin-bottom:8px; color:var(--gray-600);">
+                        <span>Periode: <strong>${escapeHtml(json.periodLabel)}</strong></span>
+                        <span>Dicek: <strong>${escapeHtml(json.checkedAt)}</strong></span>
+                    </div>
+                    <div style="overflow-x:auto;">
+                        <table style="width:100%; border-collapse:collapse;">
+                            <thead>
+                                <tr style="text-align:left; background:var(--gray-50); color:var(--gray-600);">
+                                    <th style="padding:5px 6px;">#</th>
+                                    <th style="padding:5px 6px;">Identitas Rekonsiliasi</th>
+                                    <th style="padding:5px 6px; text-align:right;">Selisih</th>
+                                    <th style="padding:5px 6px; text-align:center;">Status</th>
+                                </tr>
+                            </thead>
+                            <tbody>${rowsHtml}</tbody>
+                        </table>
+                    </div>
+                </div>`;
+        }
+        showToast(
+            json.allPassed ? 'Verifikasi 10/10 identitas LULUS (Selisih Rp 0)' : `Verifikasi selesai: ${json.passedCount}/${json.totalCount} lulus`,
+            json.allPassed ? 'success' : 'warning'
+        );
+    } catch (err) {
+        showToast(err.message || 'Gagal memverifikasi integritas', 'error');
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+window.loadAdminAuditStatus = loadAdminAuditStatus;
+window.runAdminAuditPreview = runAdminAuditPreview;
+window.runAdminAuditApply = runAdminAuditApply;
+window.runAdminVerifyIntegrity = runAdminVerifyIntegrity;

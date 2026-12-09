@@ -7,6 +7,11 @@ const path = require('path');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs'); // bcryptjs = pure JS, tidak perlu native compile (aman di shared hosting)
 const fs = require('fs');
+const {
+  getAuditReconciliationStatus,
+  runHistoricalReconciliation,
+  runFinancialIntegrityVerification
+} = require('./lib/financial_audit');
 
 const app = express();
 const port = process.env.PORT || 3000;
@@ -2016,13 +2021,79 @@ app.get('/api/settings', authenticateToken, async (req, res) => {
     const settingsMap = {};
     const isAdminRole = (req.user?.role || '').toLowerCase() === 'admin';
     result.rows.forEach(r => {
-      if (!isAdminRole && (r.key === 'saldo_awal_ekuitas' || r.key === 'modal_pemilik')) {
+      if (!isAdminRole && (r.key === 'saldo_awal_ekuitas' || r.key === 'modal_pemilik' || r.key.startsWith('audit_2026_12_'))) {
         return;
       }
       settingsMap[r.key] = r.value;
     });
     res.json(settingsMap);
   } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// --- Admin-only Historical Reconciliation & Financial Integrity Routes ---
+app.get('/api/admin/audit/status', authenticateToken, authorizeRoles('admin'), async (req, res) => {
+  const conn = await mysqlPool.getConnection();
+  try {
+    const statusInfo = await getAuditReconciliationStatus(conn);
+    res.json({ success: true, ...statusInfo });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  } finally {
+    conn.release();
+  }
+});
+
+app.get('/api/admin/audit/reconcile-preview', authenticateToken, authorizeRoles('admin'), async (req, res) => {
+  const conn = await mysqlPool.getConnection();
+  try {
+    const report = await runHistoricalReconciliation(conn, {
+      apply: false,
+      databaseName: urlParsed.pathname.replace('/', '')
+    });
+    res.json({ success: true, report });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  } finally {
+    conn.release();
+  }
+});
+
+app.post('/api/admin/audit/reconcile-apply', authenticateToken, authorizeRoles('admin'), async (req, res) => {
+  const conn = await mysqlPool.getConnection();
+  try {
+    const actor = req.user?.username || req.user?.name || `admin#${req.user?.id || 1}`;
+    const report = await runHistoricalReconciliation(conn, {
+      apply: true,
+      enforceOneTimeLock: true,
+      userId: req.user?.id || 1,
+      actorLabel: actor,
+      databaseName: urlParsed.pathname.replace('/', '')
+    });
+    res.json({ success: true, report });
+  } catch (err) {
+    console.error('[POST /api/admin/audit/reconcile-apply] Error:', err.message);
+    res.status(err.status || 500).json({ error: err.message, alreadyReconciled: Boolean(err.alreadyReconciled) });
+  } finally {
+    conn.release();
+  }
+});
+
+app.get('/api/admin/audit/verify-integrity', authenticateToken, authorizeRoles('admin'), async (req, res) => {
+  try {
+    const { bulan, tahun } = req.query;
+    const verification = await runFinancialIntegrityVerification(pool, {
+      computeSalesSummary,
+      computeProfitLossPeriod,
+      computeBalanceSheetAsOf,
+      todayWITA: getTodayWITA(),
+      bulan,
+      tahun
+    });
+    res.json({ success: true, ...verification });
+  } catch (err) {
+    console.error('[GET /api/admin/audit/verify-integrity] Error:', err.message);
     res.status(500).json({ error: err.message });
   }
 });
